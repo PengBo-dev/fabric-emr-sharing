@@ -1,0 +1,17 @@
+.DS_Store
+.idea/
+.vscode/
+
+# 运行时数据与证书
+network/config/
+network/crypto-config/
+network/data/
+chaincode/*.tar.gz
+application/server/data/
+application/server/*.db
+application/server/*.exe
+application/server/main
+
+# 前端依赖与构建产物
+application/web/node_modules/
+application/web/dist/

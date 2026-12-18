@@ -1,0 +1,117 @@
+// API 响应基础结构
+export interface ApiResponse<T> {
+  code: number;
+  message: string;
+  data: T;
+}
+
+// 区块数据类型
+export interface BlockData {
+  block_num: number;
+  block_hash: string;
+  data_hash: string;
+  prev_hash: string;
+  tx_count: number;
+  save_time: string;
+}
+
+// 区块查询结果类型
+export interface BlockQueryResult {
+  blocks: BlockData[];
+  total: number;
+  page_size: number;
+  page_num: number;
+  has_more: boolean;
+}
+
+// 分页查询结果
+export interface PageResult<T> {
+  bookmark: string;
+  fetchedRecordsCount: number;
+  records: T[];
+  recordsCount: number;
+}
+
+// SQLite 用户账号信息
+export interface UserAccount {
+  id: number;
+  username: string;
+  realName: string;
+  role: 'HOSPITAL_A' | 'PATIENT' | 'HOSPITAL_B';
+  orgMsp: string;
+  department: string;
+  createdAt: string;
+}
+
+// 链上电子病历元数据
+export interface MedicalRecordMeta {
+  id: string;
+  patientId: string;
+  patientName: string;
+  department: string;
+  diagnosisTitle: string;
+  contentHash: string;
+  sourceHospital: string;
+  sourceOrgMsp: string;
+  doctorId: string;
+  doctorName: string;
+  authorizedHospitals: string[];
+  lastTxId: string;
+  createTime: string;
+  updateTime: string;
+}
+
+export type MedicalRecordPageResult = PageResult<MedicalRecordMeta>;
+
+// 解密并哈希核验通过后的完整病历详情
+export interface VerifiedRecordDetail {
+  verified: boolean;
+  record: MedicalRecordMeta;
+  content: string;
+  onChainHash: string;
+  calculatedHash: string;
+  cipherAlgo: string;
+  accessTxId?: string;
+}
+
+// 链上越权/撤权拦截详情
+export interface AccessDeniedPayload {
+  recordId: string;
+  authStatus: string;
+  reason: string;
+  auditTxId?: string;
+}
+
+// 链下 SQLite 篡改告警详情
+export interface DataTamperedPayload {
+  recordId: string;
+  patientName: string;
+  diagnosisTitle: string;
+  sourceHospital: string;
+  expectedHash: string;
+  actualHash: string;
+  corruptedRaw: boolean;
+  reason: string;
+}
+
+// 链上操作审计日志
+export interface AuditLogItem {
+  logId: string;
+  txId: string;
+  recordId: string;
+  action:
+    | 'REGISTER_RECORD'
+    | 'GRANT_ACCESS'
+    | 'REVOKE_ACCESS'
+    | 'ACCESS_VIEW'
+    | 'ACCESS_DENIED'
+    | 'TAMPER_DETECTED';
+  operatorOrg: string;
+  operatorRole: string;
+  operatorId: string;
+  operatorName: string;
+  result: 'SUCCESS' | 'DENIED' | 'ALERT';
+  detail: string;
+  timestamp: string;
+  sortNano: number;
+}

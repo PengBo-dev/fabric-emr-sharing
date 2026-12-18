@@ -1,0 +1,39 @@
+name: CI Build Check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.23
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+
+      - name: Build Fabric EMR Chaincode
+        working-directory: chaincode
+        run: go build -mod=vendor .
+
+      - name: Build Go EMR Server (Gin + SQLite)
+        working-directory: application/server
+        run: CGO_ENABLED=1 go build -mod=vendor -o emr-server main.go
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install & Build Vue 3 Frontend
+        working-directory: application/web
+        run: |
+          npm install
+          npm run build
