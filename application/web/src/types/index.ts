@@ -43,10 +43,19 @@ export interface UserAccount {
   createdAt: string;
 }
 
-// 链上电子病历元数据
+// 登录或注册返回的凭证与用户信息
+export interface AuthResponse {
+  token: string;
+  user: UserAccount;
+}
+
+export type HospitalBAuthStatus = 'NONE' | 'GRANTED' | 'REVOKED' | 'EXPIRED';
+
+// 链上电子病历脱敏元数据（列表按角色按需补充链下解密摘要）
 export interface MedicalRecordMeta {
   id: string;
   patientId: string;
+  patientMasked: string;
   patientName: string;
   department: string;
   diagnosisTitle: string;
@@ -56,6 +65,9 @@ export interface MedicalRecordMeta {
   doctorId: string;
   doctorName: string;
   authorizedHospitals: string[];
+  hospitalBAuthStatus: HospitalBAuthStatus;
+  hospitalBExpiresAt?: string;
+  integrityOk?: boolean;
   lastTxId: string;
   createTime: string;
   updateTime: string;
@@ -74,10 +86,11 @@ export interface VerifiedRecordDetail {
   accessTxId?: string;
 }
 
-// 链上越权/撤权拦截详情
+// 链上越权/撤权/过期拦截详情
 export interface AccessDeniedPayload {
   recordId: string;
   authStatus: string;
+  expiresAt?: string;
   reason: string;
   auditTxId?: string;
 }
@@ -91,6 +104,7 @@ export interface DataTamperedPayload {
   expectedHash: string;
   actualHash: string;
   corruptedRaw: boolean;
+  auditTxId?: string;
   reason: string;
 }
 

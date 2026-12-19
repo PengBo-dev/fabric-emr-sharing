@@ -5,9 +5,12 @@ import (
 	"application/pkg/crypto"
 	"application/pkg/fabric"
 	"application/pkg/sqlite"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,23 +27,25 @@ const (
 type AccessDeniedError struct {
 	RecordID   string `json:"recordId"`
 	AuthStatus string `json:"authStatus"`
+	ExpiresAt  string `json:"expiresAt,omitempty"`
 	Reason     string `json:"reason"`
-	AuditTxID  string `json:"auditTxId"`
+	AuditTxID  string `json:"auditTxId,omitempty"`
 }
 
 func (e *AccessDeniedError) Error() string {
 	return e.Reason
 }
 
-// DataTamperedError 链下 SQLite 数据被篡改错误（哈希比对不一致）
+// DataTamperedError 链下 SQLite 数据被篡改错误（GCM 认证失败或哈希比对不一致）
 type DataTamperedError struct {
 	RecordID       string `json:"recordId"`
 	PatientName    string `json:"patientName"`
 	DiagnosisTitle string `json:"diagnosisTitle"`
 	SourceHospital string `json:"sourceHospital"`
 	ExpectedHash   string `json:"expectedHash"` // 链上不可篡改存证 SHA-256
-	ActualHash     string `json:"actualHash"`   // 链下 SQLite 解密重算 SHA-256
-	CorruptedRaw   bool   `json:"corruptedRaw"` // 密文格式本身是否被破坏
+	ActualHash     string `json:"actualHash"`   // 链下重算 SHA-256
+	CorruptedRaw   bool   `json:"corruptedRaw"` // 密文格式或 GCM 认证标签是否被破坏
+	AuditTxID      string `json:"auditTxId,omitempty"`
 	Reason         string `json:"reason"`
 }
 
@@ -48,25 +53,32 @@ func (e *DataTamperedError) Error() string {
 	return e.Reason
 }
 
+// RecordPayload 链下加密与 SHA-256 哈希存证的完整敏感病历载荷（字段顺序固定，序列化确定）
+type RecordPayload struct {
+	PatientName    string `json:"patientName"`
+	DiagnosisTitle string `json:"diagnosisTitle"`
+	Content        string `json:"content"`
+}
+
 // EMRService 电子病历核心业务服务
 type EMRService struct{}
 
-// CreateRecordInput 医院甲录入病历参数
+// CreateRecordInput 医院甲录入病历参数（操作医生由后端 JWT 注入）
 type CreateRecordInput struct {
 	ID             string `json:"id"`
 	PatientID      string `json:"patientId"`
-	PatientName    string `json:"patientName"`
 	Department     string `json:"department"`
 	DiagnosisTitle string `json:"diagnosisTitle"`
-	Content        string `json:"content"` // 完整病历正文原文（计算哈希上链，AES加密入SQLite）
-	DoctorID       string `json:"doctorId"`
-	DoctorName     string `json:"doctorName"`
+	Content        string `json:"content"`
+	DoctorID       string `json:"-"`
+	DoctorName     string `json:"-"`
 }
 
-// OnChainMedicalRecord 链上病历元数据结构
+// OnChainMedicalRecord 链上脱敏病历元数据结构（列表视图按角色动态补充链下解密摘要）
 type OnChainMedicalRecord struct {
 	ID                  string   `json:"id"`
 	PatientID           string   `json:"patientId"`
+	PatientMasked       string   `json:"patientMasked"`
 	PatientName         string   `json:"patientName"`
 	Department          string   `json:"department"`
 	DiagnosisTitle      string   `json:"diagnosisTitle"`
@@ -76,15 +88,27 @@ type OnChainMedicalRecord struct {
 	DoctorID            string   `json:"doctorId"`
 	DoctorName          string   `json:"doctorName"`
 	AuthorizedHospitals []string `json:"authorizedHospitals"`
+	HospitalBAuthStatus string   `json:"hospitalBAuthStatus"`
+	HospitalBExpiresAt  string   `json:"hospitalBExpiresAt"`
+	IntegrityOk         bool     `json:"integrityOk"`
 	LastTxID            string   `json:"lastTxId"`
 	CreateTime          string   `json:"createTime"`
 	UpdateTime          string   `json:"updateTime"`
 }
 
-// ChainAccessCheckResult 链码 VerifyAndLogAccess 返回结构
+// RecordPageResult 分页列表返回结构
+type RecordPageResult struct {
+	Records             []OnChainMedicalRecord `json:"records"`
+	RecordsCount        int32                  `json:"recordsCount"`
+	Bookmark            string                 `json:"bookmark"`
+	FetchedRecordsCount int32                  `json:"fetchedRecordsCount"`
+}
+
+// ChainAccessCheckResult 链码 CheckAccess / VerifyAndLogAccess 返回结构
 type ChainAccessCheckResult struct {
 	Allowed    bool                  `json:"allowed"`
 	AuthStatus string                `json:"authStatus"`
+	ExpiresAt  string                `json:"expiresAt,omitempty"`
 	Reason     string                `json:"reason"`
 	TxID       string                `json:"txId"`
 	Record     *OnChainMedicalRecord `json:"record"`
@@ -102,79 +126,97 @@ type VerifiedRecordDetail struct {
 }
 
 func aesKeyBytes() []byte {
-	return []byte(config.GlobalConfig.Security.AESKey)
+	return config.GlobalConfig.Security.AESKeyBytes
 }
 
-// CreateMedicalRecord 医院甲录入病历：计算原文 SHA-256 哈希写入链上，并将 AES-256-CTR 加密正文写入 SQLite
+func generateRandomRecordID() string {
+	var b [3]byte
+	if _, err := cryptorand.Read(b[:]); err != nil {
+		return fmt.Sprintf("EMR-%s-%06d", time.Now().Format("20060102"), time.Now().UnixNano()%1000000)
+	}
+	return fmt.Sprintf("EMR-%s-%s", time.Now().Format("20060102"), strings.ToUpper(hex.EncodeToString(b[:])))
+}
+
+// CreateMedicalRecord 医院甲录入病历：先加密写入 SQLite，再将脱敏元数据与载荷哈希上链；若上链失败则回滚 SQLite
 func (s *EMRService) CreateMedicalRecord(in CreateRecordInput) (map[string]interface{}, error) {
+	in.PatientID = strings.TrimSpace(in.PatientID)
+	in.Department = strings.TrimSpace(in.Department)
+	in.DiagnosisTitle = strings.TrimSpace(in.DiagnosisTitle)
 	in.Content = strings.TrimSpace(in.Content)
-	if in.Content == "" {
-		return nil, fmt.Errorf("完整病历正文不能为空")
+	if in.PatientID == "" {
+		return nil, fmt.Errorf("请选择就诊患者账号")
 	}
-	if strings.TrimSpace(in.PatientID) == "" {
-		return nil, fmt.Errorf("请选择或输入患者账号")
-	}
-	if strings.TrimSpace(in.PatientName) == "" {
-		u, err := sqlite.GetUserByUsername(in.PatientID)
-		if err != nil {
-			return nil, err
-		}
-		in.PatientName = u.RealName
-	}
-	if strings.TrimSpace(in.ID) == "" {
-		in.ID = fmt.Sprintf("EMR-%s-%04d", time.Now().Format("20060102"), time.Now().UnixNano()%10000)
-	}
-	if strings.TrimSpace(in.DoctorID) == "" {
-		in.DoctorID = "doc_chen"
-	}
-	if strings.TrimSpace(in.DoctorName) == "" {
-		in.DoctorName = "陈建国 主任医师"
+	if in.Department == "" || in.DiagnosisTitle == "" || in.Content == "" {
+		return nil, fmt.Errorf("就诊科室、诊断摘要与完整病历正文均不能为空")
 	}
 
-	// 1. 计算完整病历原文 SHA-256 哈希
-	contentHash := crypto.SHA256Hex(in.Content)
-
-	// 2. 使用 AES-256-CTR 加密完整病历正文
-	ivHex, encryptedHex, err := crypto.EncryptAES256CTR(in.Content, aesKeyBytes())
+	patient, err := sqlite.GetUserByUsername(in.PatientID)
 	if err != nil {
-		return nil, fmt.Errorf("加密病历正文失败：%w", err)
+		return nil, err
+	}
+	if patient.Role != "PATIENT" {
+		return nil, fmt.Errorf("目标账号 [%s] 不是患者账号", in.PatientID)
 	}
 
-	// 3. 医院甲（Org1）将病历元数据与原文哈希写入 Fabric 区块链
+	if strings.TrimSpace(in.ID) == "" {
+		in.ID = generateRandomRecordID()
+	}
+
+	payload := RecordPayload{
+		PatientName:    patient.RealName,
+		DiagnosisTitle: in.DiagnosisTitle,
+		Content:        in.Content,
+	}
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("序列化病历载荷失败：%w", err)
+	}
+
+	// 1. 计算完整病历载荷（含患者真实姓名、诊断摘要与正文）SHA-256 哈希
+	contentHash := crypto.SHA256HexBytes(payloadBytes)
+	patientMasked := crypto.MaskName(patient.RealName)
+
+	// 2. 使用 AES-256-GCM 认证加密完整载荷
+	nonceHex, encryptedHex, err := crypto.EncryptAES256GCM(payloadBytes, aesKeyBytes())
+	if err != nil {
+		return nil, fmt.Errorf("加密病历载荷失败：%w", err)
+	}
+
+	// 3. 先写链下 SQLite（支持上链失败时回滚删除，杜绝孤儿链上记录）
+	if err := sqlite.SaveEncryptedRecord(in.ID, patient.Username, nonceHex, encryptedHex); err != nil {
+		return nil, err
+	}
+
+	// 4. 医院甲（Org1MSP）将脱敏病历索引与载荷 SHA-256 哈希写入 Fabric 区块链
 	contract := fabric.GetContract(ORG_HOSPITAL_A)
 	_, err = contract.SubmitTransaction(
 		"CreateMedicalRecord",
 		in.ID,
-		in.PatientID,
-		in.PatientName,
+		patient.Username,
+		patientMasked,
 		in.Department,
-		in.DiagnosisTitle,
 		contentHash,
 		in.DoctorID,
 		in.DoctorName,
 	)
 	if err != nil {
+		_ = sqlite.DeleteEncryptedRecord(in.ID)
 		return nil, fmt.Errorf("病历哈希上链失败：%s", fabric.ExtractErrorMessage(err))
-	}
-
-	// 4. 将加密后的完整病历正文存入本地 SQLite
-	if err := sqlite.SaveEncryptedRecord(in.ID, in.PatientID, in.PatientName, ivHex, encryptedHex); err != nil {
-		return nil, err
 	}
 
 	return map[string]interface{}{
 		"id":          in.ID,
 		"contentHash": contentHash,
-		"cipherAlgo":  "AES-256-CTR",
+		"cipherAlgo":  "AES-256-GCM",
 	}, nil
 }
 
-// QueryRecordList 查询链上病历元数据列表
-func (s *EMRService) QueryRecordList(orgKey string, pageSize int32, bookmark, patientID, authFilter string) (map[string]interface{}, error) {
+// QueryRecordList 分页查询链上病历列表，并按角色控制链下敏感摘要可见性
+func (s *EMRService) QueryRecordList(orgKey, role string, pageSize int32, bookmark, patientID, authFilter string) (*RecordPageResult, error) {
 	contract := fabric.GetContract(orgKey)
 	result, err := contract.EvaluateTransaction(
 		"QueryMedicalRecordList",
-		fmt.Sprintf("%d", pageSize),
+		strconv.Itoa(int(pageSize)),
 		bookmark,
 		patientID,
 		authFilter,
@@ -183,47 +225,98 @@ func (s *EMRService) QueryRecordList(orgKey string, pageSize int32, bookmark, pa
 		return nil, fmt.Errorf("查询链上病历列表失败：%s", fabric.ExtractErrorMessage(err))
 	}
 
-	var queryResult map[string]interface{}
-	if err := json.Unmarshal(result, &queryResult); err != nil {
+	var page RecordPageResult
+	if err := json.Unmarshal(result, &page); err != nil {
 		return nil, fmt.Errorf("解析链上病历列表失败：%v", err)
 	}
-	return queryResult, nil
+	if page.Records == nil {
+		page.Records = make([]OnChainMedicalRecord, 0)
+	}
+
+	for i := range page.Records {
+		rec := &page.Records[i]
+		if rec.AuthorizedHospitals == nil {
+			rec.AuthorizedHospitals = []string{}
+		}
+		// 医院乙在未显式调阅验权前绝不解密患者姓名与诊断摘要，防止链上/列表隐私泄露
+		if role == "HOSPITAL_B" {
+			rec.PatientName = rec.PatientMasked
+			rec.DiagnosisTitle = "须患者授权后调阅解密"
+			rec.IntegrityOk = true
+			continue
+		}
+
+		// 医院甲（建档方）与患者本人可解密展示摘要，并标记链下完整性状态
+		stored, err := sqlite.GetEncryptedRecord(rec.ID)
+		if err != nil || stored == nil {
+			rec.PatientName = rec.PatientMasked
+			rec.DiagnosisTitle = "链下数据完整性异常，点击查看触发告警"
+			rec.IntegrityOk = false
+			continue
+		}
+		plainBytes, corrupted, decErr := crypto.DecryptAES256GCM(stored.IVHex, stored.EncryptedContent, aesKeyBytes())
+		if decErr != nil || corrupted || !strings.EqualFold(crypto.SHA256HexBytes(plainBytes), rec.ContentHash) {
+			rec.PatientName = rec.PatientMasked
+			rec.DiagnosisTitle = "链下数据完整性异常，点击查看触发告警"
+			rec.IntegrityOk = false
+			continue
+		}
+		var payload RecordPayload
+		if err := json.Unmarshal(plainBytes, &payload); err != nil {
+			rec.PatientName = rec.PatientMasked
+			rec.DiagnosisTitle = "链下数据完整性异常，点击查看触发告警"
+			rec.IntegrityOk = false
+			continue
+		}
+		rec.PatientName = payload.PatientName
+		rec.DiagnosisTitle = payload.DiagnosisTitle
+		rec.IntegrityOk = true
+	}
+
+	return &page, nil
 }
 
-// decryptAndVerifyIntegrity 解密 SQLite 病历正文并重算 SHA-256 与链上哈希比对
-func (s *EMRService) decryptAndVerifyIntegrity(
+// decryptAndVerifyPayload 解密 SQLite 载荷并核验 GCM 认证标签与链上 SHA-256 存证哈希
+func (s *EMRService) decryptAndVerifyPayload(
 	reportOrgKey string,
 	onChain *OnChainMedicalRecord,
 	operatorID, operatorName string,
-) (*VerifiedRecordDetail, error) {
+) (*RecordPayload, string, string, error) {
 	stored, err := sqlite.GetEncryptedRecord(onChain.ID)
 	if err != nil {
-		return nil, err
+		return nil, "", "", err
 	}
 
-	var decrypted string
+	var plainBytes []byte
 	var corrupted bool
 	var actualHash string
-	cipherAlgo := "AES-256-CTR"
+	var reason string
+	cipherAlgo := "AES-256-GCM"
 
 	if stored == nil {
-		// SQLite 记录被外部直接删除，也属于链下数据完整性被破坏
 		corrupted = true
-		actualHash = "0000000000000000000000000000000000000000000000000000000000000000 (SQLite记录缺失)"
+		actualHash = crypto.SHA256Hex("[MISSING_RECORD]:" + onChain.ID)
+		reason = "严重安全告警：链下 SQLite 加密病历记录缺失，数据完整性遭到破坏！"
 	} else {
 		cipherAlgo = stored.CipherAlgo
-		decrypted, corrupted, err = crypto.DecryptAES256CTR(stored.IVHex, stored.EncryptedContent, aesKeyBytes())
+		plainBytes, corrupted, err = crypto.DecryptAES256GCM(stored.IVHex, stored.EncryptedContent, aesKeyBytes())
 		if err != nil {
-			return nil, err
+			return nil, "", "", err
 		}
-		actualHash = crypto.SHA256Hex(decrypted)
+		if corrupted {
+			actualHash = crypto.SHA256Hex("[CORRUPTED_CIPHERTEXT]:" + stored.IVHex + ":" + stored.EncryptedContent)
+			reason = "严重安全告警：AES-256-GCM 认证标签校验失败且哈希不一致，链下 SQLite 密文已被篡改！"
+		} else {
+			actualHash = crypto.SHA256HexBytes(plainBytes)
+			if !strings.EqualFold(actualHash, onChain.ContentHash) {
+				reason = "严重安全告警：链下 SQLite 病历解密重算 SHA-256 哈希与区块链存证哈希不一致，数据已被篡改！"
+			}
+		}
 	}
 
-	// 核心完整性校验：比对链下解密重算哈希与链上不可篡改存证哈希
-	if !strings.EqualFold(actualHash, onChain.ContentHash) {
-		// 将篡改告警事件上链存证至审计日志
+	if corrupted || !strings.EqualFold(actualHash, onChain.ContentHash) {
 		contract := fabric.GetContract(reportOrgKey)
-		_, _ = contract.SubmitTransaction(
+		txBytes, _ := contract.SubmitTransaction(
 			"ReportTamperAlert",
 			onChain.ID,
 			operatorID,
@@ -231,30 +324,29 @@ func (s *EMRService) decryptAndVerifyIntegrity(
 			onChain.ContentHash,
 			actualHash,
 		)
+		auditTxID := strings.TrimSpace(string(txBytes))
 
-		return nil, &DataTamperedError{
+		return nil, "", "", &DataTamperedError{
 			RecordID:       onChain.ID,
-			PatientName:    onChain.PatientName,
-			DiagnosisTitle: onChain.DiagnosisTitle,
+			PatientName:    onChain.PatientMasked,
+			DiagnosisTitle: "已阻断展示（链下数据完整性校验失败）",
 			SourceHospital: onChain.SourceHospital,
 			ExpectedHash:   onChain.ContentHash,
 			ActualHash:     actualHash,
 			CorruptedRaw:   corrupted,
-			Reason:         "严重安全告警：链下 SQLite 病历解密重算哈希与区块链存证哈希不一致，数据已被篡改！",
+			AuditTxID:      auditTxID,
+			Reason:         reason,
 		}
 	}
 
-	return &VerifiedRecordDetail{
-		Verified:       true,
-		Record:         onChain,
-		Content:        decrypted,
-		OnChainHash:    onChain.ContentHash,
-		CalculatedHash: actualHash,
-		CipherAlgo:     cipherAlgo,
-	}, nil
+	var payload RecordPayload
+	if err := json.Unmarshal(plainBytes, &payload); err != nil {
+		return nil, "", "", fmt.Errorf("解析链下病历载荷失败：%w", err)
+	}
+	return &payload, actualHash, cipherAlgo, nil
 }
 
-// ViewOwnRecord 医院甲或患者本人查看病历详情（同样执行链下解密与链上哈希一致性校验）
+// ViewOwnRecord 医院甲或患者本人查看病历详情（强制校验患者归属，并执行链下解密与链上哈希比对）
 func (s *EMRService) ViewOwnRecord(orgKey, recordID, patientIDFilter, operatorID, operatorName string) (*VerifiedRecordDetail, error) {
 	contract := fabric.GetContract(orgKey)
 	resBytes, err := contract.EvaluateTransaction("QueryMedicalRecord", recordID)
@@ -267,28 +359,53 @@ func (s *EMRService) ViewOwnRecord(orgKey, recordID, patientIDFilter, operatorID
 		return nil, fmt.Errorf("解析链上病历失败：%v", err)
 	}
 
-	if patientIDFilter != "" && onChain.PatientID != patientIDFilter {
-		return nil, &AccessDeniedError{
-			RecordID:   recordID,
-			AuthStatus: "FORBIDDEN",
-			Reason:     "权限拒绝：患者只能查看本人名下的电子病历",
+	if orgKey == ORG_PATIENT {
+		if strings.TrimSpace(patientIDFilter) == "" || onChain.PatientID != patientIDFilter {
+			return nil, &AccessDeniedError{
+				RecordID:   recordID,
+				AuthStatus: "FORBIDDEN",
+				Reason:     "权限拒绝：患者只能查看本人名下的电子病历",
+			}
 		}
 	}
 
-	if operatorID == "" {
-		operatorID = onChain.DoctorID
+	auditOperatorName := operatorName
+	if orgKey == ORG_PATIENT {
+		auditOperatorName = crypto.MaskName(operatorName)
 	}
-	if operatorName == "" {
-		operatorName = onChain.DoctorName
+	payload, actualHash, cipherAlgo, err := s.decryptAndVerifyPayload(orgKey, &onChain, operatorID, auditOperatorName)
+	if err != nil {
+		return nil, err
 	}
 
-	return s.decryptAndVerifyIntegrity(orgKey, &onChain, operatorID, operatorName)
+	onChain.PatientName = payload.PatientName
+	onChain.DiagnosisTitle = payload.DiagnosisTitle
+	onChain.IntegrityOk = true
+
+	return &VerifiedRecordDetail{
+		Verified:       true,
+		Record:         &onChain,
+		Content:        payload.Content,
+		OnChainHash:    onChain.ContentHash,
+		CalculatedHash: actualHash,
+		CipherAlgo:     cipherAlgo,
+	}, nil
 }
 
-// GrantHospitalBAccess 患者向医院乙授予指定病历的访问权限（Org2MSP 上链交易）
-func (s *EMRService) GrantHospitalBAccess(recordID, patientID, patientName string) error {
+// GrantHospitalBAccess 患者向医院乙授予限时病历访问权限（Org2MSP 上链交易）
+func (s *EMRService) GrantHospitalBAccess(recordID, patientID, patientName string, durationMinutes int64) error {
+	if durationMinutes <= 0 {
+		durationMinutes = 1440
+	}
 	contract := fabric.GetContract(ORG_PATIENT)
-	_, err := contract.SubmitTransaction("GrantAccess", recordID, patientID, patientName, TARGET_HOSPITAL_B_MSP)
+	_, err := contract.SubmitTransaction(
+		"GrantAccess",
+		recordID,
+		patientID,
+		crypto.MaskName(patientName),
+		TARGET_HOSPITAL_B_MSP,
+		strconv.FormatInt(durationMinutes, 10),
+	)
 	if err != nil {
 		return fmt.Errorf("患者授权上链失败：%s", fabric.ExtractErrorMessage(err))
 	}
@@ -298,51 +415,93 @@ func (s *EMRService) GrantHospitalBAccess(recordID, patientID, patientName strin
 // RevokeHospitalBAccess 患者撤销医院乙对指定病历的访问权限（Org2MSP 上链交易）
 func (s *EMRService) RevokeHospitalBAccess(recordID, patientID, patientName string) error {
 	contract := fabric.GetContract(ORG_PATIENT)
-	_, err := contract.SubmitTransaction("RevokeAccess", recordID, patientID, patientName, TARGET_HOSPITAL_B_MSP)
+	_, err := contract.SubmitTransaction(
+		"RevokeAccess",
+		recordID,
+		patientID,
+		crypto.MaskName(patientName),
+		TARGET_HOSPITAL_B_MSP,
+	)
 	if err != nil {
 		return fmt.Errorf("撤销授权上链失败：%s", fabric.ExtractErrorMessage(err))
 	}
 	return nil
 }
 
-// AccessRecordFromHospitalB 医院乙跨院调阅病历：
-// 第1步：调用 Org3MSP 链码交易核验是否存在有效授权并记录链上审计日志；
-// 第2步：若未授权或已撤权，立即拦截返回 AccessDeniedError；
-// 第3步：若授权有效，从 SQLite 读取密文解密，重算 SHA-256 与链上哈希比对；不一致则返回 DataTamperedError。
+// AccessRecordFromHospitalB 医院乙跨院调阅病历（三步原子流程，防审计矛盾与并发撤权 TOCTOU）：
+// 第1步：EvaluateTransaction("CheckAccess") 只读预检授权；若无效则 SubmitTransaction("VerifyAndLogAccess") 记 ACCESS_DENIED 并拦截；
+// 第2步：从 SQLite 解密并核验 AES-256-GCM 认证标签与链上 SHA-256；若篡改则 SubmitTransaction("ReportTamperAlert") 并拦截，绝不误记 ACCESS_VIEW；
+// 第3步：SubmitTransaction("VerifyAndLogAccess") 原子复核授权并写入 ACCESS_VIEW 审计日志，通过后返回完整解密正文。
 func (s *EMRService) AccessRecordFromHospitalB(recordID, doctorID, doctorName string) (*VerifiedRecordDetail, error) {
-	if strings.TrimSpace(doctorID) == "" {
-		doctorID = "doc_zhao"
-	}
-	if strings.TrimSpace(doctorName) == "" {
-		doctorName = "赵明远 主任医师"
-	}
-
 	contract := fabric.GetContract(ORG_HOSPITAL_B)
-	resBytes, err := contract.SubmitTransaction("VerifyAndLogAccess", recordID, doctorID, doctorName)
+
+	// Step 1: 只读预检链上授权（未授权 / 已撤权 / 已过期）
+	preBytes, err := contract.EvaluateTransaction("CheckAccess", recordID)
 	if err != nil {
-		return nil, fmt.Errorf("链上授权核验调用失败：%s", fabric.ExtractErrorMessage(err))
+		return nil, fmt.Errorf("链上授权预检失败：%s", fabric.ExtractErrorMessage(err))
+	}
+	var preRes ChainAccessCheckResult
+	if err := json.Unmarshal(preBytes, &preRes); err != nil {
+		return nil, fmt.Errorf("解析链上授权预检结果失败：%v", err)
 	}
 
-	var checkRes ChainAccessCheckResult
-	if err := json.Unmarshal(resBytes, &checkRes); err != nil {
-		return nil, fmt.Errorf("解析链上授权核验结果失败：%v", err)
-	}
-
-	if !checkRes.Allowed || checkRes.Record == nil {
+	if !preRes.Allowed || preRes.Record == nil {
+		// 写入不可篡改的 ACCESS_DENIED 拦截日志
+		denyBytes, subErr := contract.SubmitTransaction("VerifyAndLogAccess", recordID, doctorID, doctorName)
+		auditTxID := preRes.TxID
+		if subErr == nil {
+			var denyRes ChainAccessCheckResult
+			if json.Unmarshal(denyBytes, &denyRes) == nil && denyRes.TxID != "" {
+				auditTxID = denyRes.TxID
+			}
+		}
 		return nil, &AccessDeniedError{
 			RecordID:   recordID,
-			AuthStatus: checkRes.AuthStatus,
-			Reason:     checkRes.Reason,
-			AuditTxID:  checkRes.TxID,
+			AuthStatus: preRes.AuthStatus,
+			ExpiresAt:  preRes.ExpiresAt,
+			Reason:     preRes.Reason,
+			AuditTxID:  auditTxID,
 		}
 	}
 
-	detail, err := s.decryptAndVerifyIntegrity(ORG_HOSPITAL_B, checkRes.Record, doctorID, doctorName)
+	// Step 2: 链下解密并校验 GCM 认证标签与 SHA-256 哈希
+	payload, actualHash, cipherAlgo, err := s.decryptAndVerifyPayload(ORG_HOSPITAL_B, preRes.Record, doctorID, doctorName)
 	if err != nil {
 		return nil, err
 	}
-	detail.AccessTxID = checkRes.TxID
-	return detail, nil
+
+	// Step 3: 链上原子复核授权并记录 ACCESS_VIEW 审计日志（防解密窗口内并发撤权/过期）
+	commitBytes, err := contract.SubmitTransaction("VerifyAndLogAccess", recordID, doctorID, doctorName)
+	if err != nil {
+		return nil, fmt.Errorf("链上调阅审计记账失败：%s", fabric.ExtractErrorMessage(err))
+	}
+	var commitRes ChainAccessCheckResult
+	if err := json.Unmarshal(commitBytes, &commitRes); err != nil {
+		return nil, fmt.Errorf("解析链上调阅审计结果失败：%v", err)
+	}
+	if !commitRes.Allowed || commitRes.Record == nil {
+		return nil, &AccessDeniedError{
+			RecordID:   recordID,
+			AuthStatus: commitRes.AuthStatus,
+			ExpiresAt:  commitRes.ExpiresAt,
+			Reason:     commitRes.Reason,
+			AuditTxID:  commitRes.TxID,
+		}
+	}
+
+	commitRes.Record.PatientName = payload.PatientName
+	commitRes.Record.DiagnosisTitle = payload.DiagnosisTitle
+	commitRes.Record.IntegrityOk = true
+
+	return &VerifiedRecordDetail{
+		Verified:       true,
+		Record:         commitRes.Record,
+		Content:        payload.Content,
+		OnChainHash:    commitRes.Record.ContentHash,
+		CalculatedHash: actualHash,
+		CipherAlgo:     cipherAlgo,
+		AccessTxID:     commitRes.TxID,
+	}, nil
 }
 
 // QueryAuditLogs 查询链上全流程操作审计日志

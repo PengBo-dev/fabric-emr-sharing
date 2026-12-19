@@ -9,8 +9,8 @@
       <a-alert
         type="success"
         show-icon
-        message="区块链授权核验与 SHA-256 数据完整性比对通过"
-        :description="`加密存储算法：${detail.cipherAlgo}（SQLite 密文解密成功，重算原文 SHA-256 与链上存证哈希 100% 一致，病历真实可信）`"
+        message="区块链授权核验与链下加密完整性比对通过"
+        :description="`加密存储算法：${detail.cipherAlgo}（SQLite 密文认证解密成功，重算完整病历载荷 SHA-256 与链上存证哈希 100% 一致，数据真实可信）`"
         style="margin-bottom: 16px;"
       />
 
@@ -27,7 +27,7 @@
         <a-descriptions-item label="主诊医生">
           {{ detail.record.doctorName }}（{{ detail.record.doctorId }}）
         </a-descriptions-item>
-        <a-descriptions-item label="诊断摘要" :span="2">
+        <a-descriptions-item label="诊断摘要（链下解密）" :span="2">
           <strong>{{ detail.record.diagnosisTitle }}</strong>
         </a-descriptions-item>
         <a-descriptions-item label="链上存证哈希" :span="2">
@@ -44,7 +44,7 @@
       </a-descriptions>
 
       <div class="content-box">
-        <div class="content-box-header">完整电子病历正文（链下 SQLite 解密还原）</div>
+        <div class="content-box-header">完整电子病历正文（链下 SQLite AES-256-GCM 解密还原）</div>
         <pre class="content-pre">{{ detail.content }}</pre>
       </div>
     </div>

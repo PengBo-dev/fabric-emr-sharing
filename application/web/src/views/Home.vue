@@ -3,7 +3,7 @@
     <div class="home-page-header">
       <h1 class="page-title">基于 Hyperledger Fabric 的跨医院电子病历授权共享系统</h1>
       <p class="page-description">
-        链上 SHA-256 哈希存证与患者动态授权控制 · 链下 SQLite AES-256-CTR 加密存储 · 跨院调阅实时防篡改校验
+        链上脱敏索引与 SHA-256 哈希存证 · 患者限时动态授权控制 · 链下 SQLite AES-256-GCM 认证加密 · 三步原子验权防篡改
       </p>
     </div>
 
@@ -15,7 +15,7 @@
         <div class="card-title">医院甲端（Org1MSP）</div>
         <div class="card-badge"><a-tag color="blue">病历录入与上链存证方</a-tag></div>
         <div class="card-description">
-          录入患者临床病历，计算病历原文 SHA-256 哈希写入区块链，并将加密后的完整病历正文存入本地 SQLite
+          录入患者临床病历，先经 AES-256-GCM 认证加密存入 SQLite，再将脱敏索引与载荷 SHA-256 哈希写入联盟链
         </div>
       </router-link>
 
@@ -24,9 +24,9 @@
           <SafetyCertificateOutlined />
         </div>
         <div class="card-title">患者个人端（Org2MSP）</div>
-        <div class="card-badge"><a-tag color="green">数据主权与授权控制方</a-tag></div>
+        <div class="card-badge"><a-tag color="green">数据主权与限时授权方</a-tag></div>
         <div class="card-description">
-          查看个人名下电子病历，自主向跨院医疗机构（医院乙）授予调阅权限，或随时一键撤销访问授权
+          查看本人名下电子病历，按需向医院乙授予限时调阅权限，到期自动失效，也可随时一键撤销访问授权
         </div>
       </router-link>
 
@@ -37,7 +37,7 @@
         <div class="card-title">医院乙端（Org3MSP）</div>
         <div class="card-badge"><a-tag color="purple">跨院协同调阅核验方</a-tag></div>
         <div class="card-description">
-          检索跨院病历索引，查看时先经智能合约核验有效授权，再解密 SQLite 病历并重算哈希进行防篡改比对
+          检索链上脱敏病历索引，调阅时依次执行链上只读预检、链下 GCM 解密与 SHA-256 比对、链上原子复核记账
         </div>
       </router-link>
 
@@ -48,7 +48,7 @@
         <div class="card-title">链上审计日志</div>
         <div class="card-badge"><a-tag color="orange">全流程不可篡改追溯</a-tag></div>
         <div class="card-description">
-          实时追踪病历登记、患者授权、撤销授权、跨院调阅、越权拦截及链下数据篡改告警等全部链上记录
+          实时追踪病历登记、患者定时授权、撤权、跨院调阅、越权与过期拦截及链下数据篡改告警等全部链上记录
         </div>
       </router-link>
     </div>

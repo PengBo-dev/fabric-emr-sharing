@@ -1,13 +1,19 @@
 package api
 
 import (
+	"application/config"
+	"application/pkg/auth"
 	"application/pkg/sqlite"
 	"application/service"
 	"application/utils"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
+
+const tokenTTL = 24 * time.Hour
 
 type EMRHandler struct {
 	emrService *service.EMRService
@@ -32,7 +38,22 @@ func handleServiceError(c *gin.Context, err error) {
 	utils.ServerError(c, err.Error())
 }
 
-// Login 用户账号登录（校验 SQLite users 表）
+func issueUserToken(u *sqlite.User) (string, error) {
+	return auth.GenerateToken(auth.Claims{
+		Username:   u.Username,
+		RealName:   u.RealName,
+		Role:       u.Role,
+		OrgMSP:     u.OrgMSP,
+		Department: u.Department,
+	}, config.GlobalConfig.Security.JWTSecretBytes, tokenTTL)
+}
+
+// Health 健康检查接口
+func (h *EMRHandler) Health(c *gin.Context) {
+	utils.Success(c, gin.H{"status": "ok"})
+}
+
+// Login 用户账号登录（校验 SQLite users 表并签发 HS256 JWT）
 func (h *EMRHandler) Login(c *gin.Context) {
 	var req struct {
 		Username string `json:"username"`
@@ -48,10 +69,18 @@ func (h *EMRHandler) Login(c *gin.Context) {
 		utils.Unauthorized(c, err.Error())
 		return
 	}
-	utils.SuccessWithMessage(c, "登录成功", user)
+	token, err := issueUserToken(user)
+	if err != nil {
+		utils.ServerError(c, "签发登录凭证失败："+err.Error())
+		return
+	}
+	utils.SuccessWithMessage(c, "登录成功", gin.H{
+		"token": token,
+		"user":  user,
+	})
 }
 
-// Register 注册新用户账号（存入 SQLite users 表）
+// Register 患者自助注册（仅开放 PATIENT 角色，禁止注册医生角色）
 func (h *EMRHandler) Register(c *gin.Context) {
 	var req struct {
 		Username   string `json:"username"`
@@ -64,20 +93,46 @@ func (h *EMRHandler) Register(c *gin.Context) {
 		utils.BadRequest(c, "注册参数格式错误")
 		return
 	}
-	user, err := sqlite.RegisterUser(req.Username, req.Password, req.RealName, req.Role, req.Department)
+	role := strings.TrimSpace(req.Role)
+	if role == "" {
+		role = "PATIENT"
+	}
+	if role != "PATIENT" {
+		utils.Forbidden(c, "仅患者支持自助注册，医生账号由所属医院管理员统一分配", nil)
+		return
+	}
+	user, err := sqlite.RegisterUser(req.Username, req.Password, req.RealName, role, req.Department)
 	if err != nil {
 		utils.BadRequest(c, err.Error())
 		return
 	}
-	utils.SuccessWithMessage(c, "账号注册成功", user)
+	token, err := issueUserToken(user)
+	if err != nil {
+		utils.ServerError(c, "签发登录凭证失败："+err.Error())
+		return
+	}
+	utils.SuccessWithMessage(c, "患者账号注册成功", gin.H{
+		"token": token,
+		"user":  user,
+	})
 }
 
-// ListUsers 获取指定角色账号列表（用于前端患者下拉框与快速演示切换）
-func (h *EMRHandler) ListUsers(c *gin.Context) {
-	role := c.DefaultQuery("role", "")
-	users, err := sqlite.ListUsers(role)
+// Me 获取当前已认证用户信息
+func (h *EMRHandler) Me(c *gin.Context) {
+	claims := auth.GetClaims(c)
+	user, err := sqlite.GetUserByUsername(claims.Username)
 	if err != nil {
-		utils.ServerError(c, "查询用户列表失败："+err.Error())
+		utils.Unauthorized(c, "当前登录账号不存在")
+		return
+	}
+	utils.Success(c, user)
+}
+
+// ListPatients 仅医院甲登录后可拉取患者列表用于建档选择
+func (h *EMRHandler) ListPatients(c *gin.Context) {
+	users, err := sqlite.ListUsers("PATIENT")
+	if err != nil {
+		utils.ServerError(c, "查询患者列表失败："+err.Error())
 		return
 	}
 	utils.Success(c, users)
@@ -85,29 +140,33 @@ func (h *EMRHandler) ListUsers(c *gin.Context) {
 
 // ==================== 医院甲（Org1MSP） ====================
 
-// HospitalACreateRecord 医院甲录入电子病历（计算原文哈希上链 + AES-256-CTR 加密入 SQLite）
+// HospitalACreateRecord 医院甲录入电子病历（载荷 AES-256-GCM 加密入 SQLite + 脱敏索引与哈希上链）
 func (h *EMRHandler) HospitalACreateRecord(c *gin.Context) {
+	claims := auth.GetClaims(c)
 	var req service.CreateRecordInput
 	if err := c.ShouldBindJSON(&req); err != nil {
 		utils.BadRequest(c, "病历录入数据格式错误")
 		return
 	}
+	req.DoctorID = claims.Username
+	req.DoctorName = claims.RealName
+
 	res, err := h.emrService.CreateMedicalRecord(req)
 	if err != nil {
 		handleServiceError(c, err)
 		return
 	}
-	utils.SuccessWithMessage(c, "病历哈希上链并加密存入 SQLite 成功", res)
+	utils.SuccessWithMessage(c, "病历已加密存入 SQLite 并完成脱敏哈希上链", res)
 }
 
-// HospitalAListRecords 医院甲查询链上病历列表
+// HospitalAListRecords 医院甲分页查询链上病历列表
 func (h *EMRHandler) HospitalAListRecords(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	bookmark := c.DefaultQuery("bookmark", "")
 	patientID := c.DefaultQuery("patientId", "")
 	authFilter := c.DefaultQuery("authFilter", "")
 
-	res, err := h.emrService.QueryRecordList(service.ORG_HOSPITAL_A, int32(pageSize), bookmark, patientID, authFilter)
+	res, err := h.emrService.QueryRecordList(service.ORG_HOSPITAL_A, "HOSPITAL_A", int32(pageSize), bookmark, patientID, authFilter)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -115,13 +174,12 @@ func (h *EMRHandler) HospitalAListRecords(c *gin.Context) {
 	utils.Success(c, res)
 }
 
-// HospitalAViewRecord 医院甲查看本院病历原文（同样执行链下解密与链上哈希比对）
+// HospitalAViewRecord 医院甲查看本院病历原文（执行链下解密与链上哈希比对）
 func (h *EMRHandler) HospitalAViewRecord(c *gin.Context) {
+	claims := auth.GetClaims(c)
 	id := c.Param("id")
-	operatorID := c.DefaultQuery("doctorId", "doc_chen")
-	operatorName := c.DefaultQuery("doctorName", "陈建国 主任医师")
 
-	detail, err := h.emrService.ViewOwnRecord(service.ORG_HOSPITAL_A, id, "", operatorID, operatorName)
+	detail, err := h.emrService.ViewOwnRecord(service.ORG_HOSPITAL_A, id, "", claims.Username, claims.RealName)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -143,14 +201,14 @@ func (h *EMRHandler) HospitalABlockList(c *gin.Context) {
 
 // ==================== 患者端（Org2MSP） ====================
 
-// PatientListRecords 患者查询名下病历及授权状态
+// PatientListRecords 患者查询本人名下病历及授权状态（强制绑定 JWT 中的患者身份）
 func (h *EMRHandler) PatientListRecords(c *gin.Context) {
+	claims := auth.GetClaims(c)
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	bookmark := c.DefaultQuery("bookmark", "")
-	patientID := c.DefaultQuery("patientId", "")
 	authFilter := c.DefaultQuery("authFilter", "")
 
-	res, err := h.emrService.QueryRecordList(service.ORG_PATIENT, int32(pageSize), bookmark, patientID, authFilter)
+	res, err := h.emrService.QueryRecordList(service.ORG_PATIENT, "PATIENT", int32(pageSize), bookmark, claims.Username, authFilter)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -158,13 +216,12 @@ func (h *EMRHandler) PatientListRecords(c *gin.Context) {
 	utils.Success(c, res)
 }
 
-// PatientViewRecord 患者查看本人完整病历详情
+// PatientViewRecord 患者查看本人完整病历详情（强制校验归属）
 func (h *EMRHandler) PatientViewRecord(c *gin.Context) {
+	claims := auth.GetClaims(c)
 	id := c.Param("id")
-	patientID := c.DefaultQuery("patientId", "")
-	patientName := c.DefaultQuery("patientName", patientID)
 
-	detail, err := h.emrService.ViewOwnRecord(service.ORG_PATIENT, id, patientID, patientID, patientName)
+	detail, err := h.emrService.ViewOwnRecord(service.ORG_PATIENT, id, claims.Username, claims.Username, claims.RealName)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -172,36 +229,31 @@ func (h *EMRHandler) PatientViewRecord(c *gin.Context) {
 	utils.Success(c, detail)
 }
 
-// PatientGrantAccess 患者授权医院乙访问指定病历
+// PatientGrantAccess 患者向医院乙授予限时病历访问权限
 func (h *EMRHandler) PatientGrantAccess(c *gin.Context) {
+	claims := auth.GetClaims(c)
 	id := c.Param("id")
 	var req struct {
-		PatientID   string `json:"patientId"`
-		PatientName string `json:"patientName"`
+		DurationMinutes int64 `json:"durationMinutes"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.PatientID == "" {
-		utils.BadRequest(c, "患者身份信息不能为空")
-		return
+	_ = c.ShouldBindJSON(&req)
+	if req.DurationMinutes <= 0 {
+		req.DurationMinutes = 1440
 	}
-	if err := h.emrService.GrantHospitalBAccess(id, req.PatientID, req.PatientName); err != nil {
+
+	if err := h.emrService.GrantHospitalBAccess(id, claims.Username, claims.RealName, req.DurationMinutes); err != nil {
 		handleServiceError(c, err)
 		return
 	}
-	utils.SuccessWithMessage(c, "已成功向医院乙授予病历调阅权限（已上链）", nil)
+	utils.SuccessWithMessage(c, "已成功向医院乙授予限时病历调阅权限（已上链）", nil)
 }
 
 // PatientRevokeAccess 患者撤销医院乙对指定病历的访问权限
 func (h *EMRHandler) PatientRevokeAccess(c *gin.Context) {
+	claims := auth.GetClaims(c)
 	id := c.Param("id")
-	var req struct {
-		PatientID   string `json:"patientId"`
-		PatientName string `json:"patientName"`
-	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.PatientID == "" {
-		utils.BadRequest(c, "患者身份信息不能为空")
-		return
-	}
-	if err := h.emrService.RevokeHospitalBAccess(id, req.PatientID, req.PatientName); err != nil {
+
+	if err := h.emrService.RevokeHospitalBAccess(id, claims.Username, claims.RealName); err != nil {
 		handleServiceError(c, err)
 		return
 	}
@@ -222,14 +274,14 @@ func (h *EMRHandler) PatientBlockList(c *gin.Context) {
 
 // ==================== 医院乙（Org3MSP） ====================
 
-// HospitalBListRecords 医院乙查询链上病历元数据索引列表
+// HospitalBListRecords 医院乙查询链上脱敏病历索引列表
 func (h *EMRHandler) HospitalBListRecords(c *gin.Context) {
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	bookmark := c.DefaultQuery("bookmark", "")
 	patientID := c.DefaultQuery("patientId", "")
 	authFilter := c.DefaultQuery("authFilter", "")
 
-	res, err := h.emrService.QueryRecordList(service.ORG_HOSPITAL_B, int32(pageSize), bookmark, patientID, authFilter)
+	res, err := h.emrService.QueryRecordList(service.ORG_HOSPITAL_B, "HOSPITAL_B", int32(pageSize), bookmark, patientID, authFilter)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -237,21 +289,17 @@ func (h *EMRHandler) HospitalBListRecords(c *gin.Context) {
 	utils.Success(c, res)
 }
 
-// HospitalBAccessRecord 医院乙跨院调阅病历：链上验权 -> SQLite 解密 -> 原文重算 SHA-256 比对
+// HospitalBAccessRecord 医院乙跨院调阅病历：只读预检 -> 链下解密校验 -> 链上原子复核记账
 func (h *EMRHandler) HospitalBAccessRecord(c *gin.Context) {
+	claims := auth.GetClaims(c)
 	id := c.Param("id")
-	var req struct {
-		DoctorID   string `json:"doctorId"`
-		DoctorName string `json:"doctorName"`
-	}
-	_ = c.ShouldBindJSON(&req)
 
-	detail, err := h.emrService.AccessRecordFromHospitalB(id, req.DoctorID, req.DoctorName)
+	detail, err := h.emrService.AccessRecordFromHospitalB(id, claims.Username, claims.RealName)
 	if err != nil {
 		handleServiceError(c, err)
 		return
 	}
-	utils.SuccessWithMessage(c, "链上授权核验与链下哈希完整性校验通过", detail)
+	utils.SuccessWithMessage(c, "链上授权核验与链下完整性校验通过", detail)
 }
 
 // HospitalBBlockList 医院乙区块浏览器

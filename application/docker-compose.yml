@@ -1,25 +1,31 @@
-version: '2.1'
-
 networks:
   fabric_togettoyou_network:
     name: fabric_togettoyou_network
     external: true
 
 services:
-  # 后端
-  fabric-realty.server:
-    image: togettoyou/fabric-realty.server:latest
-    container_name: fabric-realty.server
+  # 后端 Go (Gin + SQLite AES-256-GCM + Fabric Gateway)
+  fabric-emr.server:
+    build: ./server
+    image: fabric-emr-sharing-server:latest
+    container_name: fabric-emr.server
+    environment:
+      - EMR_AES_KEY=${EMR_AES_KEY:-}
+      - EMR_JWT_SECRET=${EMR_JWT_SECRET:-}
     volumes:
-      - /usr/share/zoneinfo/Asia/Shanghai:/usr/share/zoneinfo/Asia/Shanghai
-      - ./../network/crypto-config:/network/crypto-config
+      - /usr/share/zoneinfo/Asia/Shanghai:/usr/share/zoneinfo/Asia/Shanghai:ro
+      - ./../network/crypto-config:/network/crypto-config:ro
       - ./../network/data/application:/app/data
     networks:
       - fabric_togettoyou_network
-  # 前端
-  fabric-realty.web:
-    image: togettoyou/fabric-realty.web:latest
-    container_name: fabric-realty.web
+
+  # 前端 Vue 3 + Nginx 反向代理
+  fabric-emr.web:
+    build: ./web
+    image: fabric-emr-sharing-web:latest
+    container_name: fabric-emr.web
+    depends_on:
+      - fabric-emr.server
     ports:
       - "8000:80"
     networks:

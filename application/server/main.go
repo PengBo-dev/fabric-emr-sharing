@@ -3,6 +3,7 @@ package main
 import (
 	"application/api"
 	"application/config"
+	"application/pkg/auth"
 	"application/pkg/fabric"
 	"application/pkg/sqlite"
 	"fmt"
@@ -12,12 +13,12 @@ import (
 )
 
 func main() {
-	// 1. 初始化配置
+	// 1. 初始化配置与安全密钥
 	if err := config.InitConfig(); err != nil {
 		log.Fatalf("初始化配置失败：%v", err)
 	}
 
-	// 2. 初始化本地 SQLite 数据库（存放用户账号与加密后的完整病历正文）
+	// 2. 初始化本地 SQLite 数据库（存放用户账号与 AES-256-GCM 加密病历载荷）
 	if err := sqlite.InitSQLite(config.GlobalConfig.Server.SQLitePath); err != nil {
 		log.Fatalf("初始化 SQLite 数据库失败：%v", err)
 	}
@@ -27,23 +28,28 @@ func main() {
 		log.Fatalf("初始化 Fabric 客户端失败：%v", err)
 	}
 
-	// 4. 创建 Gin 路由
+	// 4. 创建 Gin 路由与 JWT + RBAC 鉴权中间件
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.Default()
 
 	handler := api.NewEMRHandler()
-	apiGroup := r.Group("/api")
+	requireAuth := auth.RequireAuth(config.GlobalConfig.Security.JWTSecretBytes)
 
-	// 用户账号认证接口（基于 SQLite users 表）
-	auth := apiGroup.Group("/auth")
+	apiGroup := r.Group("/api")
+	apiGroup.GET("/health", handler.Health)
+
+	// 用户账号认证接口（基于 SQLite users 表 + HS256 JWT）
+	authGroup := apiGroup.Group("/auth")
 	{
-		auth.POST("/login", handler.Login)
-		auth.POST("/register", handler.Register)
-		auth.GET("/users", handler.ListUsers)
+		authGroup.POST("/login", handler.Login)
+		authGroup.POST("/register", handler.Register)
+		authGroup.GET("/me", requireAuth, handler.Me)
+		authGroup.GET("/users", requireAuth, auth.RequireRole("HOSPITAL_A"), handler.ListPatients)
+		authGroup.GET("/patients", requireAuth, auth.RequireRole("HOSPITAL_A"), handler.ListPatients)
 	}
 
 	// 医院甲接口（Org1MSP：病历录入存证与查询）
-	hospitalA := apiGroup.Group("/hospital-a")
+	hospitalA := apiGroup.Group("/hospital-a", requireAuth, auth.RequireRole("HOSPITAL_A"))
 	{
 		hospitalA.POST("/records", handler.HospitalACreateRecord)
 		hospitalA.GET("/records", handler.HospitalAListRecords)
@@ -51,8 +57,8 @@ func main() {
 		hospitalA.GET("/blocks", handler.HospitalABlockList)
 	}
 
-	// 患者端接口（Org2MSP：病历查看、向医院乙授权与撤权）
-	patient := apiGroup.Group("/patient")
+	// 患者端接口（Org2MSP：本人病历查看、限时授权与撤权）
+	patient := apiGroup.Group("/patient", requireAuth, auth.RequireRole("PATIENT"))
 	{
 		patient.GET("/records", handler.PatientListRecords)
 		patient.GET("/records/:id", handler.PatientViewRecord)
@@ -61,16 +67,16 @@ func main() {
 		patient.GET("/blocks", handler.PatientBlockList)
 	}
 
-	// 医院乙接口（Org3MSP：检索病历索引、链上验权与链下解密哈希比对调阅）
-	hospitalB := apiGroup.Group("/hospital-b")
+	// 医院乙接口（Org3MSP：检索脱敏索引、三步原子验权与链下解密比对）
+	hospitalB := apiGroup.Group("/hospital-b", requireAuth, auth.RequireRole("HOSPITAL_B"))
 	{
 		hospitalB.GET("/records", handler.HospitalBListRecords)
 		hospitalB.POST("/records/:id/access", handler.HospitalBAccessRecord)
 		hospitalB.GET("/blocks", handler.HospitalBBlockList)
 	}
 
-	// 全流程链上审计日志接口
-	audit := apiGroup.Group("/audit")
+	// 全流程链上审计日志接口（三角色登录后均可审计查阅）
+	audit := apiGroup.Group("/audit", requireAuth, auth.RequireRole("HOSPITAL_A", "PATIENT", "HOSPITAL_B"))
 	{
 		audit.GET("/logs", handler.QueryAuditLogs)
 		audit.GET("/blocks", handler.AuditBlockList)

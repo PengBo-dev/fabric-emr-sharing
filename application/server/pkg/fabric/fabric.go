@@ -24,8 +24,8 @@ var (
 
 // InitFabric 初始化 Fabric 客户端
 func InitFabric() error {
-	// 初始化区块监听器
-	if err := initBlockListener(filepath.Join("data", "blocks")); err != nil {
+	// 初始化区块监听器（存放于与 SQLite 同级数据目录）
+	if err := initBlockListener(filepath.Join(filepath.Dir(config.GlobalConfig.Server.SQLitePath), "blocks")); err != nil {
 		return fmt.Errorf("初始化区块监听器失败: %w", err)
 	}
 
@@ -173,6 +173,7 @@ func readFirstFile(dirPath string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer dir.Close()
 
 	fileNames, err := dir.Readdirnames(1)
 	if err != nil {

@@ -1,7 +1,7 @@
 <template>
   <a-modal
     :visible="visible"
-    :width="760"
+    :width="780"
     :maskClosable="false"
     @cancel="$emit('close')"
   >
@@ -16,8 +16,8 @@
       <a-alert
         type="error"
         show-icon
-        message="链上/链下数据完整性校验失败（SHA-256 哈希比对不一致）"
-        description="系统从本地 SQLite 数据库读取加密病历解密后，重新计算的原文 SHA-256 哈希值与 Hyperledger Fabric 区块链上不可篡改的存证哈希不一致！为防止错误医疗决策，系统已自动阻断该病历正文的展示，并将本次篡改告警写入链上审计日志。"
+        message="链上/链下数据完整性校验失败（AES-256-GCM 认证或 SHA-256 哈希不一致）"
+        :description="payload.reason || '系统检测到本地 SQLite 加密病历完整性被破坏，已自动阻断正文展示并将篡改告警写入链上审计日志。'"
         style="margin-bottom: 16px;"
       />
 
@@ -25,14 +25,17 @@
         <a-descriptions-item label="异常病历编号" :span="2">
           <span class="mono-text">{{ payload.recordId }}</span>
         </a-descriptions-item>
-        <a-descriptions-item label="所属患者">
+        <a-descriptions-item label="所属患者（脱敏）">
           {{ payload.patientName || '-' }}
         </a-descriptions-item>
         <a-descriptions-item label="来源机构">
           {{ payload.sourceHospital || '医院甲' }}
         </a-descriptions-item>
-        <a-descriptions-item label="诊断摘要" :span="2">
-          {{ payload.diagnosisTitle || '-' }}
+        <a-descriptions-item label="安全处置" :span="2">
+          {{ payload.diagnosisTitle || '已阻断展示，且未记入有效调阅日志' }}
+        </a-descriptions-item>
+        <a-descriptions-item v-if="payload.auditTxId" label="链上告警存证 TxID" :span="2">
+          <span class="mono-text">{{ payload.auditTxId }}</span>
         </a-descriptions-item>
       </a-descriptions>
 
@@ -45,11 +48,11 @@
           <div class="hash-code">{{ payload.expectedHash }}</div>
         </div>
 
-        <div class="hash-divider">⚡ 哈希比对结果：不一致（Mismatch）</div>
+        <div class="hash-divider">⚡ 完整性校验结果：不匹配（Tampered）</div>
 
         <div class="hash-row actual">
           <div class="hash-header">
-            <span class="hash-title">本地 SQLite 解密重算哈希（SHA-256）</span>
+            <span class="hash-title">本地 SQLite 重算哈希（SHA-256）</span>
             <a-tag color="red">链下数据已被篡改</a-tag>
           </div>
           <div class="hash-code mismatch">{{ payload.actualHash }}</div>
@@ -58,24 +61,32 @@
     </div>
 
     <template #footer>
-      <a-button @click="$router.push('/audit-logs')">查看链上审计日志</a-button>
+      <a-button @click="goAudit">查看链上审计日志</a-button>
       <a-button type="primary" danger @click="$emit('close')">确认并关闭告警</a-button>
     </template>
   </a-modal>
 </template>
 
 <script setup lang="ts">
+import { useRouter } from 'vue-router';
 import { WarningFilled } from '@ant-design/icons-vue';
 import type { DataTamperedPayload } from '../types';
+
+const router = useRouter();
 
 defineProps<{
   visible: boolean;
   payload: DataTamperedPayload | null;
 }>();
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'close'): void;
 }>();
+
+const goAudit = () => {
+  emit('close');
+  router.push('/audit-logs');
+};
 </script>
 
 <style scoped>
@@ -96,6 +107,7 @@ defineEmits<{
 .mono-text {
   font-family: 'SFMono-Regular', Consolas, Menlo, monospace;
   font-weight: 600;
+  word-break: break-all;
 }
 
 .hash-compare-box {

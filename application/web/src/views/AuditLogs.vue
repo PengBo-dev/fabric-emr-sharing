@@ -3,11 +3,12 @@
     <div class="app-page-header">
       <a-page-header
         title="联盟链全流程操作审计日志"
-        sub-title="Hyperledger Fabric 链上不可篡改审计追踪 · 覆盖病历登记、授权、撤权、调阅、越权拦截与篡改告警"
+        sub-title="Hyperledger Fabric 不可篡改审计追踪 · 登记、限时授权、撤权、调阅、越权/过期拦截与篡改告警"
         @back="() => $router.push('/')"
       >
         <template #extra>
           <div class="header-extra-wrap">
+            <AccountBar :role="auditRole" @change="handleAccountChange" />
             <a-button @click="$router.push('/hospital-a')">医院甲端</a-button>
             <a-button @click="$router.push('/patient')">患者端</a-button>
             <a-button @click="$router.push('/hospital-b')">医院乙端</a-button>
@@ -27,7 +28,7 @@
             <a-input-search
               v-model:value="recordIdFilter"
               placeholder="按病历编号检索审计轨迹"
-              style="width: 240px"
+              style="width: 220px"
               allow-clear
               @search="loadLogs"
             />
@@ -37,7 +38,7 @@
               <a-radio-button value="GRANT_ACCESS">患者授权</a-radio-button>
               <a-radio-button value="REVOKE_ACCESS">撤销授权</a-radio-button>
               <a-radio-button value="ACCESS_VIEW">跨院调阅</a-radio-button>
-              <a-radio-button value="ACCESS_DENIED">越权拦截</a-radio-button>
+              <a-radio-button value="ACCESS_DENIED">越权/过期拦截</a-radio-button>
               <a-radio-button value="TAMPER_DETECTED">篡改告警</a-radio-button>
             </a-radio-group>
             <a-button @click="loadLogs" :loading="loading">
@@ -53,7 +54,7 @@
             :data-source="logs"
             :loading="loading"
             :pagination="{ pageSize: 10, showTotal: (t: number) => `共 ${t} 条链上审计记录` }"
-            :scroll="{ x: 1380, y: 'calc(100vh - 340px)' }"
+            :scroll="{ x: 1440, y: 'calc(100vh - 340px)' }"
             row-key="txId"
           >
             <template #bodyCell="{ column, record }">
@@ -84,6 +85,12 @@
                 <span>{{ record.operatorRole }}（{{ record.operatorOrg }}）· {{ record.operatorName }}</span>
               </template>
 
+              <template v-else-if="column.key === 'detail'">
+                <a-tooltip :title="record.detail">
+                  <span class="detail-ellipsis">{{ record.detail }}</span>
+                </a-tooltip>
+              </template>
+
               <template v-else-if="column.key === 'txId'">
                 <div class="id-cell">
                   <a-tooltip :title="record.txId">
@@ -103,13 +110,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref } from 'vue';
 import { message } from 'ant-design-vue';
 import { ReloadOutlined, CopyOutlined } from '@ant-design/icons-vue';
 import { auditApi } from '../api';
-import type { AuditLogItem } from '../types';
+import type { AuditLogItem, UserAccount } from '../types';
 import { copyToClipboard } from '../utils';
+import AccountBar from '../components/AccountBar.vue';
 import BlockDrawer from '../components/BlockDrawer.vue';
+
+const savedRole = sessionStorage.getItem('emr_active_role');
+const auditRole = ref<'HOSPITAL_A' | 'PATIENT' | 'HOSPITAL_B'>(
+  savedRole === 'PATIENT' || savedRole === 'HOSPITAL_B' ? savedRole : 'HOSPITAL_A'
+);
 
 const logs = ref<AuditLogItem[]>([]);
 const loading = ref(false);
@@ -117,13 +130,13 @@ const recordIdFilter = ref('');
 const actionFilter = ref('');
 
 const columns = [
-  { title: '链上时间戳', dataIndex: 'timestamp', key: 'timestamp', width: 175 },
-  { title: '操作类型', dataIndex: 'action', key: 'action', width: 120 },
-  { title: '结果', dataIndex: 'result', key: 'result', width: 95 },
-  { title: '关联病历编号', dataIndex: 'recordId', key: 'recordId', width: 190 },
-  { title: '操作机构与人员', key: 'operator', width: 250 },
-  { title: '链上审计详情', dataIndex: 'detail', key: 'detail', width: 380, ellipsis: { showTitle: true } },
-  { title: '区块链交易哈希 (TxID)', dataIndex: 'txId', key: 'txId', width: 200 },
+  { title: '链上时间戳', dataIndex: 'timestamp', key: 'timestamp', width: 165 },
+  { title: '操作类型', dataIndex: 'action', key: 'action', width: 115 },
+  { title: '结果', dataIndex: 'result', key: 'result', width: 85 },
+  { title: '关联病历编号', dataIndex: 'recordId', key: 'recordId', width: 185 },
+  { title: '操作机构与人员', key: 'operator', width: 225 },
+  { title: '链上审计详情（脱敏）', dataIndex: 'detail', key: 'detail', width: 470 },
+  { title: '区块链交易哈希 (TxID)', dataIndex: 'txId', key: 'txId', width: 180 },
 ];
 
 const actionMeta = (action: string) => {
@@ -161,7 +174,18 @@ const loadLogs = async () => {
   }
 };
 
-onMounted(() => {
+const handleAccountChange = (_user: UserAccount) => {
   loadLogs();
-});
+};
 </script>
+
+<style scoped>
+.detail-ellipsis {
+  display: inline-block;
+  max-width: 450px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+</style>

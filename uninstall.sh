@@ -3,14 +3,12 @@
 # 设置错误时立即退出
 set -e
 
-# 颜色定义
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
-# 日志函数
 log_info() {
     echo -e "${BLUE}[INFO]${NC} $1"
 }
@@ -27,18 +25,16 @@ log_error() {
     echo -e "${RED}[ERROR]${NC} $1"
 }
 
-echo -e "\n${RED}================================${NC}"
-echo -e "${RED}   Fabric-Realty 一键卸载脚本${NC}"
-echo -e "${RED}================================${NC}\n"
+echo -e "\n${RED}==============================================${NC}"
+echo -e "${RED}   跨医院电子病历授权共享系统 一键卸载脚本${NC}"
+echo -e "${RED}==============================================${NC}\n"
 
-# 确认卸载
 read -p "$(echo -e ${YELLOW}"警告：此操作将清除所有相关的容器、网络和数据。确定要继续吗？[y/N] "${NC})" confirm
 if [[ $confirm != [yY] ]]; then
     log_info "操作已取消"
     exit 0
 fi
 
-# 停止并删除应用服务容器
 log_info "清理应用服务..."
 if [ -d "application" ]; then
     cd application
@@ -53,7 +49,6 @@ if [ -d "application" ]; then
     cd ..
 fi
 
-# 调用网络卸载脚本
 log_info "清理区块链网络..."
 if [ -d "network" ]; then
     cd network
@@ -71,9 +66,9 @@ if [ -d "network" ]; then
     cd ..
 fi
 
-echo -e "\n${GREEN}================================${NC}"
-echo -e "${GREEN}   卸载完成！   ${NC}"
-echo -e "${GREEN}================================${NC}\n"
+echo -e "\n${GREEN}==============================================${NC}"
+echo -e "${GREEN}   卸载完成！${NC}"
+echo -e "${GREEN}==============================================${NC}\n"
 
 log_success "所有组件已成功清理"
 log_info "如果您想重新安装，请运行 ./install.sh"

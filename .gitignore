@@ -1,6 +1,8 @@
 .DS_Store
 .idea/
 .vscode/
+.env
+*.key
 
 # 运行时数据与证书
 network/config/
@@ -11,6 +13,7 @@ application/server/data/
 application/server/*.db
 application/server/*.exe
 application/server/main
+application/server/emr-server
 
 # 前端依赖与构建产物
 application/web/node_modules/

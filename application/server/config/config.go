@@ -1,8 +1,10 @@
 package config
 
 import (
+	"application/pkg/crypto"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 )
@@ -20,9 +22,12 @@ type ServerConfig struct {
 	SQLitePath string `yaml:"sqlitePath"`
 }
 
-// SecurityConfig 链下病历加密配置
+// SecurityConfig 链下病历加密与 JWT 认证配置
 type SecurityConfig struct {
-	AESKey string `yaml:"aesKey"` // 32字节 AES-256 密钥
+	AESKey         string `yaml:"aesKey"`
+	JWTSecret      string `yaml:"jwtSecret"`
+	AESKeyBytes    []byte `yaml:"-"`
+	JWTSecretBytes []byte `yaml:"-"`
 }
 
 // FabricConfig Fabric 区块链连接配置
@@ -44,7 +49,7 @@ type OrganizationConfig struct {
 
 var GlobalConfig Config
 
-// InitConfig 初始化配置
+// InitConfig 初始化配置并解析安全密钥（环境变量优先，其次配置项，否则自动持久化至数据目录）
 func InitConfig() error {
 	data, err := os.ReadFile("config/config.yaml")
 	if err != nil {
@@ -58,10 +63,18 @@ func InitConfig() error {
 	if GlobalConfig.Server.SQLitePath == "" {
 		GlobalConfig.Server.SQLitePath = "data/emr.db"
 	}
-	if len(GlobalConfig.Security.AESKey) != 32 {
-		// 默认 32 字节 AES-256 密钥
-		GlobalConfig.Security.AESKey = "FabricEMR2026AES256SecretKey32By"
+
+	dataDir := filepath.Dir(GlobalConfig.Server.SQLitePath)
+	aesKey, err := crypto.LoadOrCreateSecret("EMR_AES_KEY", GlobalConfig.Security.AESKey, filepath.Join(dataDir, ".aes.key"), 32)
+	if err != nil {
+		return fmt.Errorf("初始化 AES-256 密钥失败：%v", err)
+	}
+	jwtSecret, err := crypto.LoadOrCreateSecret("EMR_JWT_SECRET", GlobalConfig.Security.JWTSecret, filepath.Join(dataDir, ".jwt.key"), 32)
+	if err != nil {
+		return fmt.Errorf("初始化 JWT 签名密钥失败：%v", err)
 	}
 
+	GlobalConfig.Security.AESKeyBytes = aesKey
+	GlobalConfig.Security.JWTSecretBytes = jwtSecret
 	return nil
 }

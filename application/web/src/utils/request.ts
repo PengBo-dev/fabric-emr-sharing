@@ -12,6 +12,46 @@ const request = axios.create({
   timeout: 25000,
 });
 
+function resolveTokenKeyForUrl(url: string): string | null {
+  if (url.startsWith('/hospital-a') || url.startsWith('/auth/users') || url.startsWith('/auth/patients')) {
+    return 'emr_token_HOSPITAL_A';
+  }
+  if (url.startsWith('/patient')) {
+    return 'emr_token_PATIENT';
+  }
+  if (url.startsWith('/hospital-b')) {
+    return 'emr_token_HOSPITAL_B';
+  }
+  if (url.startsWith('/audit') || url.startsWith('/auth/me')) {
+    return 'emr_active_token';
+  }
+  return null;
+}
+
+function getTokenForUrl(url: string): string | null {
+  const key = resolveTokenKeyForUrl(url);
+  if (!key) return null;
+  if (key === 'emr_active_token') {
+    return (
+      sessionStorage.getItem('emr_active_token') ||
+      sessionStorage.getItem('emr_token_HOSPITAL_A') ||
+      sessionStorage.getItem('emr_token_PATIENT') ||
+      sessionStorage.getItem('emr_token_HOSPITAL_B')
+    );
+  }
+  return sessionStorage.getItem(key);
+}
+
+request.interceptors.request.use((config) => {
+  const url = config.url || '';
+  const token = getTokenForUrl(url);
+  if (token) {
+    config.headers = config.headers || {};
+    config.headers.Authorization = `Bearer ${token}`;
+  }
+  return config;
+});
+
 function buildApiError(message: string, code?: number, data?: any, httpStatus?: number): ApiError {
   const err = new Error(message) as ApiError;
   err.code = code;
@@ -31,6 +71,13 @@ request.interceptors.response.use(
   },
   (error) => {
     if (error.response) {
+      const url = error.config?.url || '';
+      if (error.response.status === 401 && !url.startsWith('/auth/login')) {
+        const key = resolveTokenKeyForUrl(url);
+        if (key) {
+          sessionStorage.removeItem(key);
+        }
+      }
       const res = error.response.data as ApiResponse<any>;
       return Promise.reject(
         buildApiError(

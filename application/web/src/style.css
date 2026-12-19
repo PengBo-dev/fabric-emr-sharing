@@ -33,7 +33,33 @@ body {
   z-index: 100;
   background: #ffffff;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
-  padding: 4px 24px;
+  padding: 4px 20px;
+}
+
+.app-page-header .ant-page-header {
+  padding: 10px 4px;
+}
+
+.app-page-header .ant-page-header-heading {
+  flex-wrap: nowrap;
+  gap: 12px;
+}
+
+.app-page-header .ant-page-header-heading-left {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.app-page-header .ant-page-header-heading-title {
+  font-size: 18px;
+  white-space: nowrap;
+}
+
+.app-page-header .ant-page-header-heading-sub-title {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .header-extra-wrap {

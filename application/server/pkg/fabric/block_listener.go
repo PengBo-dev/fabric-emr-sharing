@@ -149,7 +149,9 @@ func (l *blockEventListener) getLastBlockNum(orgName string) (uint64, bool) {
 // startBlockListener 启动区块监听
 func (l *blockEventListener) startBlockListener(orgName string) {
 	retryCount := 0
+	l.RLock()
 	network := l.networks[orgName]
+	l.RUnlock()
 	if network == nil {
 		fmt.Printf("组织[%s]的网络未找到\n", orgName)
 		return
@@ -349,7 +351,10 @@ func (l *blockEventListener) GetBlocksByOrg(orgName string, pageSize, pageNum in
 		var latestBlock LatestBlock
 		latestData := _LatestBucket.Get([]byte(orgName))
 		if latestData == nil {
-			return fmt.Errorf("组织数据不存在")
+			result.Blocks = make([]*BlockData, 0)
+			result.Total = 0
+			result.HasMore = false
+			return nil
 		}
 		if err := json.Unmarshal(latestData, &latestBlock); err != nil {
 			return err

@@ -3,7 +3,7 @@
     <div class="app-page-header">
       <a-page-header
         title="医院甲 · 电子病历登记工作站"
-        sub-title="联盟链组织 Org1MSP · 病历原文哈希上链存证与 SQLite 加密入库"
+        sub-title="Org1MSP · 载荷 AES-256-GCM 加密入库 + 链上脱敏索引与 SHA-256 哈希存证"
         @back="() => $router.push('/')"
       >
         <template #extra>
@@ -25,20 +25,21 @@
     <div class="app-content">
       <a-card :bordered="false">
         <template #title>
-          <span>本院已登记上链病历列表</span>
+          <span>本院已登记上链病历列表（共 {{ totalCount }} 份）</span>
         </template>
         <template #extra>
           <div class="card-extra">
             <a-input-search
               v-model:value="keyword"
-              placeholder="按病历编号 / 患者姓名 / 诊断过滤"
-              style="width: 280px"
+              placeholder="按病历编号 / 患者 / 诊断过滤"
+              style="width: 250px"
               allow-clear
             />
             <a-radio-group v-model:value="authFilter" button-style="solid" @change="loadRecords">
               <a-radio-button value="">全部</a-radio-button>
               <a-radio-button value="GRANTED">已授权医院乙</a-radio-button>
-              <a-radio-button value="UNGRANTED">未授权医院乙</a-radio-button>
+              <a-radio-button value="EXPIRED">已过期</a-radio-button>
+              <a-radio-button value="UNGRANTED">未授权/失效</a-radio-button>
             </a-radio-group>
             <a-button @click="loadRecords" :loading="loading">
               <template #icon><ReloadOutlined /></template>
@@ -52,8 +53,8 @@
             :columns="columns"
             :data-source="filteredRecords"
             :loading="loading"
-            :pagination="{ pageSize: 8, showTotal: (t: number) => `共 ${t} 份病历` }"
-            :scroll="{ x: 1320, y: 'calc(100vh - 340px)' }"
+            :pagination="{ pageSize: 8, showTotal: (t: number) => `当前展示 ${t} 份 / 链上共 ${totalCount} 份` }"
+            :scroll="{ x: 1380, y: 'calc(100vh - 340px)' }"
             row-key="id"
           >
             <template #bodyCell="{ column, record }">
@@ -71,6 +72,13 @@
                 <span style="color: rgba(0,0,0,0.45); font-size: 12px;">（{{ record.patientId }}）</span>
               </template>
 
+              <template v-else-if="column.key === 'diagnosisTitle'">
+                <a-tag v-if="record.integrityOk === false" color="error">
+                  链下完整性异常，请点击查看触发告警
+                </a-tag>
+                <span v-else>{{ record.diagnosisTitle }}</span>
+              </template>
+
               <template v-else-if="column.key === 'contentHash'">
                 <div class="id-cell">
                   <a-tooltip :title="record.contentHash">
@@ -81,7 +89,15 @@
               </template>
 
               <template v-else-if="column.key === 'authStatus'">
-                <a-tag v-if="isHospitalBGranted(record)" color="green">已授权医院乙</a-tag>
+                <a-tag v-if="record.hospitalBAuthStatus === 'GRANTED'" color="green">
+                  已授权（至 {{ formatShortTime(record.hospitalBExpiresAt) }}）
+                </a-tag>
+                <a-tag v-else-if="record.hospitalBAuthStatus === 'EXPIRED'" color="orange">
+                  授权已过期
+                </a-tag>
+                <a-tag v-else-if="record.hospitalBAuthStatus === 'REVOKED'" color="volcano">
+                  已撤销授权
+                </a-tag>
                 <a-tag v-else color="default">未授权跨院</a-tag>
               </template>
 
@@ -108,7 +124,7 @@
     <!-- 录入电子病历弹窗 -->
     <a-modal
       v-model:visible="showCreateModal"
-      title="录入电子病历（链上存证 + SQLite AES-256 加密入库）"
+      title="录入电子病历（AES-256-GCM 加密入库 + 链上脱敏存证）"
       :width="680"
       :confirmLoading="submitting"
       ok-text="加密入库并上链存证"
@@ -118,7 +134,7 @@
       <a-form ref="formRef" :model="formState" :rules="rules" layout="vertical">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
           <span style="font-size: 13px; color: rgba(0,0,0,0.55);">
-            录入医师：<strong>{{ currentDoctor?.realName || '陈建国 主任医师' }}</strong>
+            录入医师（JWT 绑定）：<strong>{{ currentDoctor?.realName || '-' }}</strong>
           </span>
           <a-button size="small" type="dashed" @click="fillSampleEMR">
             <template #icon><ReloadOutlined /></template>
@@ -129,11 +145,7 @@
         <a-row :gutter="16">
           <a-col :span="12">
             <a-form-item label="就诊患者（关联 SQLite 患者账号）" name="patientId">
-              <a-select
-                v-model:value="formState.patientId"
-                placeholder="请选择就诊患者"
-                @change="handlePatientSelect"
-              >
+              <a-select v-model:value="formState.patientId" placeholder="请选择就诊患者">
                 <a-select-option v-for="p in patientOptions" :key="p.username" :value="p.username">
                   {{ p.realName }}（{{ p.username }}）
                 </a-select-option>
@@ -153,14 +165,14 @@
           </a-col>
         </a-row>
 
-        <a-form-item label="临床诊断摘要（写入链上元数据索引）" name="diagnosisTitle">
+        <a-form-item label="临床诊断摘要（随正文一并 AES-256-GCM 加密存于链下，不上链明文）" name="diagnosisTitle">
           <a-input
             v-model:value="formState.diagnosisTitle"
             placeholder="例如：原发性高血压 II 级（高危组）"
           />
         </a-form-item>
 
-        <a-form-item label="完整病历正文（计算 SHA-256 上链，正文经 AES-256-CTR 加密后写入 SQLite）" name="content">
+        <a-form-item label="完整病历正文（载荷整体算 SHA-256 上链，AES-256-GCM 加密入 SQLite）" name="content">
           <a-textarea
             v-model:value="formState.content"
             :rows="6"
@@ -171,7 +183,7 @@
         <div class="form-tips">
           <InfoCircleOutlined style="color: #1890ff; margin-right: 8px; margin-top: 3px;" />
           <span>
-            隐私与防篡改机制：病历正文<strong>不会明文上链</strong>；后端将先对正文计算 64 位 SHA-256 指纹写入 Fabric 账本，再以 AES-256-CTR 加密正文存入本地 <code>data/emr.db</code>。
+            隐私与一致性机制：患者真实姓名、诊断摘要与病历正文<strong>全部不明文上链</strong>；后端先将载荷以 AES-256-GCM 写入 SQLite，再将脱敏姓名、科室与 64 位 SHA-256 指纹写入 Fabric 账本，若上链失败自动回滚 SQLite。
           </span>
         </div>
       </a-form>
@@ -180,7 +192,7 @@
     <RecordDetailModal
       :visible="showDetailModal"
       :detail="activeDetail"
-      modal-title="医院甲本院病历查阅（含链下哈希完整性校验）"
+      modal-title="医院甲本院病历查阅（含链下 GCM 解密与 SHA-256 核验）"
       @close="showDetailModal = false"
     />
 
@@ -195,7 +207,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed } from 'vue';
 import { message, type FormInstance } from 'ant-design-vue';
 import {
   PlusOutlined,
@@ -221,6 +233,7 @@ const currentDoctor = ref<UserAccount | null>(null);
 const patientOptions = ref<UserAccount[]>([]);
 
 const records = ref<MedicalRecordMeta[]>([]);
+const totalCount = ref(0);
 const loading = ref(false);
 const authFilter = ref('');
 const keyword = ref('');
@@ -231,7 +244,6 @@ const formRef = ref<FormInstance>();
 
 const formState = reactive({
   patientId: 'patient_zhang',
-  patientName: '张伟',
   department: '心血管内科',
   diagnosisTitle: '',
   content: '',
@@ -252,15 +264,15 @@ const showTamperModal = ref(false);
 const tamperPayload = ref<DataTamperedPayload | null>(null);
 
 const columns = [
-  { title: '病历编号', dataIndex: 'id', key: 'id', width: 190 },
-  { title: '患者', key: 'patient', width: 170 },
-  { title: '就诊科室', dataIndex: 'department', key: 'department', width: 120 },
-  { title: '诊断摘要', dataIndex: 'diagnosisTitle', key: 'diagnosisTitle', width: 240, ellipsis: true },
-  { title: '主诊医生', dataIndex: 'doctorName', key: 'doctorName', width: 140 },
-  { title: '链上原文 SHA-256 哈希', dataIndex: 'contentHash', key: 'contentHash', width: 220 },
-  { title: '跨院授权状态', key: 'authStatus', width: 130 },
-  { title: '登记时间', dataIndex: 'createTime', key: 'createTime', width: 175 },
-  { title: '操作', key: 'action', width: 145, fixed: 'right' as const },
+  { title: '病历编号', dataIndex: 'id', key: 'id', width: 195 },
+  { title: '患者', key: 'patient', width: 165 },
+  { title: '就诊科室', dataIndex: 'department', key: 'department', width: 115 },
+  { title: '诊断摘要（链下解密）', dataIndex: 'diagnosisTitle', key: 'diagnosisTitle', width: 245, ellipsis: true },
+  { title: '主诊医生', dataIndex: 'doctorName', key: 'doctorName', width: 135 },
+  { title: '链上载荷 SHA-256 哈希', dataIndex: 'contentHash', key: 'contentHash', width: 205 },
+  { title: '跨院授权状态', key: 'authStatus', width: 185 },
+  { title: '登记时间', dataIndex: 'createTime', key: 'createTime', width: 165 },
+  { title: '操作', key: 'action', width: 135, fixed: 'right' as const },
 ];
 
 const filteredRecords = computed(() => {
@@ -275,33 +287,23 @@ const filteredRecords = computed(() => {
   );
 });
 
-const isHospitalBGranted = (rec: MedicalRecordMeta) =>
-  Array.isArray(rec.authorizedHospitals) && rec.authorizedHospitals.includes('Org3MSP');
-
-const formatTime = (t: string) => (t ? new Date(t).toLocaleString() : '-');
-
-const handleAccountChange = (user: UserAccount) => {
-  currentDoctor.value = user;
+const formatTime = (t?: string) => (t ? new Date(t).toLocaleString() : '-');
+const formatShortTime = (t?: string) => {
+  if (!t) return '-';
+  const d = new Date(t);
+  return `${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 };
 
 const loadPatients = async () => {
   try {
-    patientOptions.value = await authApi.listUsers('PATIENT');
+    patientOptions.value = await authApi.listPatients();
     if (patientOptions.value.length > 0) {
       const target =
         patientOptions.value.find((p) => p.username === formState.patientId) || patientOptions.value[0];
       formState.patientId = target.username;
-      formState.patientName = target.realName;
     }
   } catch (err) {
     console.error('加载患者账号列表失败：', err);
-  }
-};
-
-const handlePatientSelect = (username: string) => {
-  const found = patientOptions.value.find((p) => p.username === username);
-  if (found) {
-    formState.patientName = found.realName;
   }
 };
 
@@ -313,11 +315,18 @@ const loadRecords = async () => {
       authFilter: authFilter.value,
     });
     records.value = res.records || [];
+    totalCount.value = res.recordsCount ?? records.value.length;
   } catch (err: any) {
     message.error(err.message || '加载病历列表失败');
   } finally {
     loading.value = false;
   }
+};
+
+const handleAccountChange = (user: UserAccount) => {
+  currentDoctor.value = user;
+  loadPatients();
+  loadRecords();
 };
 
 const openCreateModal = async () => {
@@ -339,14 +348,11 @@ const handleCreateSubmit = () => {
       const res = await hospitalAApi.createRecord({
         id: generateRecordID(),
         patientId: formState.patientId,
-        patientName: formState.patientName,
         department: formState.department,
         diagnosisTitle: formState.diagnosisTitle,
         content: formState.content,
-        doctorId: currentDoctor.value?.username || 'doc_chen',
-        doctorName: currentDoctor.value?.realName || '陈建国 主任医师',
       });
-      message.success(`病历 ${res.id} 已加密存入 SQLite 并完成哈希上链！`);
+      message.success(`病历 ${res.id} 已加密存入 SQLite 并完成脱敏哈希上链！`);
       showCreateModal.value = false;
       formState.diagnosisTitle = '';
       formState.content = '';
@@ -362,10 +368,7 @@ const handleCreateSubmit = () => {
 const handleViewRecord = async (rec: MedicalRecordMeta) => {
   viewingId.value = rec.id;
   try {
-    const detail = await hospitalAApi.viewRecord(rec.id, {
-      doctorId: currentDoctor.value?.username || 'doc_chen',
-      doctorName: currentDoctor.value?.realName || '陈建国 主任医师',
-    });
+    const detail = await hospitalAApi.viewRecord(rec.id);
     activeDetail.value = detail;
     showDetailModal.value = true;
   } catch (err: any) {
@@ -379,9 +382,4 @@ const handleViewRecord = async (rec: MedicalRecordMeta) => {
     viewingId.value = '';
   }
 };
-
-onMounted(() => {
-  loadPatients();
-  loadRecords();
-});
 </script>

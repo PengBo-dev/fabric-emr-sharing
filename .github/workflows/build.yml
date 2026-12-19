@@ -19,21 +19,26 @@ jobs:
         with:
           go-version: '1.23'
 
-      - name: Build Fabric EMR Chaincode
+      - name: Vet & Build Fabric EMR Chaincode
         working-directory: chaincode
-        run: go build -mod=vendor .
+        run: |
+          go vet -mod=vendor ./...
+          go build -mod=vendor .
 
-      - name: Build Go EMR Server (Gin + SQLite)
+      - name: Vet, Test & Build Go EMR Server (Gin + SQLite)
         working-directory: application/server
-        run: CGO_ENABLED=1 go build -mod=vendor -o emr-server main.go
+        run: |
+          CGO_ENABLED=1 go vet -mod=vendor ./...
+          CGO_ENABLED=1 go test -v -mod=vendor ./...
+          CGO_ENABLED=1 go build -mod=vendor -o emr-server main.go
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      - name: Install & Build Vue 3 Frontend
+      - name: Typecheck & Build Vue 3 Frontend
         working-directory: application/web
         run: |
-          npm install
+          npm ci
           npm run build

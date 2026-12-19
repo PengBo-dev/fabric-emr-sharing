@@ -26,11 +26,10 @@ type User struct {
 	CreatedAt  string `json:"createdAt"`
 }
 
-// StoredMedicalRecord 链下 SQLite 存储的加密病历正文记录
+// StoredMedicalRecord 链下 SQLite 存储的 AES-256-GCM 加密病历载荷（不含患者明文姓名与诊断）
 type StoredMedicalRecord struct {
 	RecordID         string `json:"recordId"`
 	PatientID        string `json:"patientId"`
-	PatientName      string `json:"patientName"`
 	CipherAlgo       string `json:"cipherAlgo"`
 	IVHex            string `json:"ivHex"`
 	EncryptedContent string `json:"encryptedContent"`
@@ -79,8 +78,7 @@ func InitSQLite(dbPath string) error {
 	CREATE TABLE IF NOT EXISTS medical_records (
 		record_id TEXT PRIMARY KEY,
 		patient_id TEXT NOT NULL,
-		patient_name TEXT NOT NULL,
-		cipher_algo TEXT NOT NULL DEFAULT 'AES-256-CTR',
+		cipher_algo TEXT NOT NULL DEFAULT 'AES-256-GCM',
 		iv_hex TEXT NOT NULL,
 		encrypted_content TEXT NOT NULL,
 		created_at TEXT NOT NULL,
@@ -134,7 +132,10 @@ func seedDefaultUsers() error {
 			return err
 		}
 		if count == 0 {
-			pwdHash := crypto.HashPassword(u.username, u.password)
+			pwdHash, err := crypto.HashPassword(u.password)
+			if err != nil {
+				return fmt.Errorf("生成默认账号[%s]密码哈希失败：%w", u.username, err)
+			}
 			if _, err := db.Exec(
 				`INSERT INTO users (username, password_hash, real_name, role, org_msp, department, created_at)
 				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -147,7 +148,7 @@ func seedDefaultUsers() error {
 	return nil
 }
 
-// AuthenticateUser 校验用户账号密码（可选限定门户角色）
+// AuthenticateUser 校验用户账号密码（PBKDF2-HMAC-SHA256 常量时间比对，可选限定门户角色）
 func AuthenticateUser(username, password, expectedRole string) (*User, error) {
 	username = strings.TrimSpace(username)
 	var u User
@@ -158,13 +159,13 @@ func AuthenticateUser(username, password, expectedRole string) (*User, error) {
 		username,
 	).Scan(&u.ID, &u.Username, &pwdHash, &u.RealName, &u.Role, &u.OrgMSP, &u.Department, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("账号 [%s] 不存在", username)
+		return nil, fmt.Errorf("账号或密码不正确")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("查询用户失败：%w", err)
 	}
 
-	if crypto.HashPassword(username, password) != pwdHash {
+	if !crypto.VerifyPassword(password, pwdHash) {
 		return nil, fmt.Errorf("账号或密码不正确")
 	}
 	if expectedRole != "" && u.Role != expectedRole {
@@ -180,6 +181,9 @@ func RegisterUser(username, password, realName, role, department string) (*User,
 	if username == "" || password == "" || realName == "" {
 		return nil, fmt.Errorf("用户名、密码和姓名不能为空")
 	}
+	if len(password) < 6 {
+		return nil, fmt.Errorf("登录密码长度至少为 6 位")
+	}
 	orgMSP, err := RoleToOrgMSP(role)
 	if err != nil {
 		return nil, err
@@ -189,7 +193,10 @@ func RegisterUser(username, password, realName, role, department string) (*User,
 	}
 
 	now := time.Now().Format(time.RFC3339)
-	pwdHash := crypto.HashPassword(username, password)
+	pwdHash, err := crypto.HashPassword(password)
+	if err != nil {
+		return nil, fmt.Errorf("加密用户密码失败：%w", err)
+	}
 	res, err := db.Exec(
 		`INSERT INTO users (username, password_hash, real_name, role, org_msp, department, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -253,7 +260,7 @@ func GetUserByUsername(username string) (*User, error) {
 		strings.TrimSpace(username),
 	).Scan(&u.ID, &u.Username, &u.RealName, &u.Role, &u.OrgMSP, &u.Department, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("患者账号 [%s] 在 SQLite 用户表中不存在", username)
+		return nil, fmt.Errorf("账号 [%s] 不存在", username)
 	}
 	if err != nil {
 		return nil, err
@@ -261,13 +268,13 @@ func GetUserByUsername(username string) (*User, error) {
 	return &u, nil
 }
 
-// SaveEncryptedRecord 保存加密后的完整病历正文至本地 SQLite
-func SaveEncryptedRecord(recordID, patientID, patientName, ivHex, encryptedContent string) error {
+// SaveEncryptedRecord 保存 AES-256-GCM 加密后的病历载荷至本地 SQLite
+func SaveEncryptedRecord(recordID, patientID, ivHex, encryptedContent string) error {
 	now := time.Now().Format(time.RFC3339)
 	_, err := db.Exec(
-		`INSERT INTO medical_records (record_id, patient_id, patient_name, cipher_algo, iv_hex, encrypted_content, created_at, updated_at)
-		 VALUES (?, ?, ?, 'AES-256-CTR', ?, ?, ?, ?)`,
-		recordID, patientID, patientName, ivHex, encryptedContent, now, now,
+		`INSERT INTO medical_records (record_id, patient_id, cipher_algo, iv_hex, encrypted_content, created_at, updated_at)
+		 VALUES (?, ?, 'AES-256-GCM', ?, ?, ?, ?)`,
+		recordID, patientID, ivHex, encryptedContent, now, now,
 	)
 	if err != nil {
 		return fmt.Errorf("写入 SQLite 加密病历失败：%w", err)
@@ -275,17 +282,22 @@ func SaveEncryptedRecord(recordID, patientID, patientName, ivHex, encryptedConte
 	return nil
 }
 
+// DeleteEncryptedRecord 当链上交易失败时回滚删除刚写入 SQLite 的记录，避免链上链下不一致
+func DeleteEncryptedRecord(recordID string) error {
+	_, err := db.Exec(`DELETE FROM medical_records WHERE record_id = ?`, recordID)
+	return err
+}
+
 // GetEncryptedRecord 从本地 SQLite 读取加密病历记录
 func GetEncryptedRecord(recordID string) (*StoredMedicalRecord, error) {
 	var rec StoredMedicalRecord
 	err := db.QueryRow(
-		`SELECT record_id, patient_id, patient_name, cipher_algo, iv_hex, encrypted_content, created_at, updated_at
+		`SELECT record_id, patient_id, cipher_algo, iv_hex, encrypted_content, created_at, updated_at
 		 FROM medical_records WHERE record_id = ?`,
 		recordID,
 	).Scan(
 		&rec.RecordID,
 		&rec.PatientID,
-		&rec.PatientName,
 		&rec.CipherAlgo,
 		&rec.IVHex,
 		&rec.EncryptedContent,

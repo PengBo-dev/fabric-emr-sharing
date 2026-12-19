@@ -2,8 +2,10 @@ server:
   port: 8888
   sqlitePath: /app/data/emr.db
 
+# 密钥优先读取环境变量 EMR_AES_KEY / EMR_JWT_SECRET；留空时首次启动自动生成 0600 权限密钥文件于 /app/data/ 目录
 security:
-  aesKey: FabricEMR2026AES256SecretKey32By
+  aesKey: ""
+  jwtSecret: ""
 
 fabric:
   channelName: mychannel

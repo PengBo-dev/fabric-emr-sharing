@@ -7,12 +7,12 @@
       </span>
     </a-tag>
     <a-button size="small" @click="showModal = true">
-      切换 / 注册账号
+      {{ role === 'PATIENT' ? '切换 / 注册账号' : '切换账号' }}
     </a-button>
 
     <a-modal
       v-model:visible="showModal"
-      :title="`账号登录与注册（${roleTitle} · SQLite 认证）`"
+      :title="`账号认证（${roleTitle} · JWT 鉴权）`"
       :footer="null"
       :width="460"
     >
@@ -41,29 +41,35 @@
               <a-input-password v-model:value="loginForm.password" placeholder="默认密码 123456" />
             </a-form-item>
             <a-button type="primary" html-type="submit" block :loading="submitting">
-              验证并登录
+              验证并签发登录凭证
             </a-button>
           </a-form>
         </a-tab-pane>
 
-        <a-tab-pane key="register" tab="注册新账号">
+        <a-tab-pane v-if="role === 'PATIENT'" key="register" tab="患者自助注册">
           <a-form layout="vertical" @finish="handleRegister" :model="regForm">
             <a-form-item label="用户名" name="username" :rules="[{ required: true, message: '请输入新用户名' }]">
-              <a-input v-model:value="regForm.username" placeholder="例如: patient_li 或 doc_wang" />
+              <a-input v-model:value="regForm.username" placeholder="例如: patient_li" />
             </a-form-item>
             <a-form-item label="真实姓名" name="realName" :rules="[{ required: true, message: '请输入真实姓名' }]">
               <a-input v-model:value="regForm.realName" placeholder="例如: 李明" />
             </a-form-item>
-            <a-form-item v-if="role !== 'PATIENT'" label="所属科室" name="department">
-              <a-input v-model:value="regForm.department" placeholder="例如: 内分泌科" />
-            </a-form-item>
-            <a-form-item label="登录密码" name="password" :rules="[{ required: true, message: '请设置密码' }]">
+            <a-form-item label="登录密码（至少 6 位）" name="password" :rules="[{ required: true, message: '请设置密码' }]">
               <a-input-password v-model:value="regForm.password" placeholder="设置登录密码" />
             </a-form-item>
             <a-button type="primary" html-type="submit" block :loading="submitting">
-              写入 SQLite 并登录
+              注册患者账号并登录
             </a-button>
           </a-form>
+        </a-tab-pane>
+
+        <a-tab-pane v-else key="register-tip" tab="账号说明">
+          <a-alert
+            type="info"
+            show-icon
+            message="医生账号不开放自助注册"
+            description="为防止未授权人员冒充医院机构人员录入或调阅病历，医院甲与医院乙医生账号仅由所属机构管理员预置分配。"
+          />
         </a-tab-pane>
       </a-tabs>
     </a-modal>
@@ -85,8 +91,23 @@ const emit = defineEmits<{
   (e: 'change', user: UserAccount): void;
 }>();
 
+const DEMO_ACCOUNTS: Record<'HOSPITAL_A' | 'PATIENT' | 'HOSPITAL_B', { username: string; realName: string }[]> = {
+  HOSPITAL_A: [
+    { username: 'doc_chen', realName: '陈建国 主任医师' },
+    { username: 'doc_lin', realName: '林晓雯 主治医师' },
+  ],
+  PATIENT: [
+    { username: 'patient_zhang', realName: '张伟' },
+    { username: 'patient_wang', realName: '王芳' },
+  ],
+  HOSPITAL_B: [
+    { username: 'doc_zhao', realName: '赵明远 主任医师' },
+    { username: 'doc_su', realName: '苏晴 副主任医师' },
+  ],
+};
+
 const currentUser = ref<UserAccount | null>(null);
-const presetUsers = ref<UserAccount[]>([]);
+const presetUsers = computed(() => DEMO_ACCOUNTS[props.role]);
 const showModal = ref(false);
 const activeTab = ref('login');
 const submitting = ref(false);
@@ -111,24 +132,19 @@ const loginForm = reactive({
 const regForm = reactive({
   username: '',
   realName: '',
-  department: '',
   password: '',
 });
 
-const storageKey = computed(() => `emr_user_${props.role}`);
+const userStorageKey = computed(() => `emr_user_${props.role}`);
+const tokenStorageKey = computed(() => `emr_token_${props.role}`);
 
-const setActiveUser = (u: UserAccount) => {
+const setActiveSession = (token: string, u: UserAccount) => {
+  sessionStorage.setItem(tokenStorageKey.value, token);
+  sessionStorage.setItem(userStorageKey.value, JSON.stringify(u));
+  sessionStorage.setItem('emr_active_token', token);
+  sessionStorage.setItem('emr_active_role', props.role);
   currentUser.value = u;
-  sessionStorage.setItem(storageKey.value, JSON.stringify(u));
   emit('change', u);
-};
-
-const loadPresetUsers = async () => {
-  try {
-    presetUsers.value = await authApi.listUsers(props.role);
-  } catch (err) {
-    console.error('获取预置账号失败：', err);
-  }
 };
 
 const fillPreset = (username: string) => {
@@ -139,13 +155,13 @@ const fillPreset = (username: string) => {
 const handleLogin = async () => {
   submitting.value = true;
   try {
-    const user = await authApi.login({
+    const res = await authApi.login({
       username: loginForm.username,
       password: loginForm.password,
       role: props.role,
     });
-    setActiveUser(user);
-    message.success(`已切换至账号：${user.realName} (${user.username})`);
+    setActiveSession(res.token, res.user);
+    message.success(`已切换至账号：${res.user.realName} (${res.user.username})`);
     showModal.value = false;
   } catch (err: any) {
     message.error(err.message || '登录失败');
@@ -157,19 +173,16 @@ const handleLogin = async () => {
 const handleRegister = async () => {
   submitting.value = true;
   try {
-    const user = await authApi.register({
+    const res = await authApi.register({
       username: regForm.username,
       password: regForm.password,
       realName: regForm.realName,
-      role: props.role,
-      department: regForm.department,
+      role: 'PATIENT',
     });
-    await loadPresetUsers();
-    setActiveUser(user);
-    message.success(`新账号 ${user.realName} 注册并登录成功`);
+    setActiveSession(res.token, res.user);
+    message.success(`新患者账号 ${res.user.realName} 注册并登录成功`);
     regForm.username = '';
     regForm.realName = '';
-    regForm.department = '';
     regForm.password = '';
     showModal.value = false;
   } catch (err: any) {
@@ -180,27 +193,26 @@ const handleRegister = async () => {
 };
 
 onMounted(async () => {
-  await loadPresetUsers();
-  const cached = sessionStorage.getItem(storageKey.value);
-  if (cached) {
+  const cachedUser = sessionStorage.getItem(userStorageKey.value);
+  const cachedToken = sessionStorage.getItem(tokenStorageKey.value);
+  if (cachedUser && cachedToken) {
     try {
-      const parsed = JSON.parse(cached) as UserAccount;
+      const parsed = JSON.parse(cachedUser) as UserAccount;
       if (parsed && parsed.role === props.role) {
-        setActiveUser(parsed);
+        setActiveSession(cachedToken, parsed);
         return;
       }
     } catch {
       // ignore invalid cache
     }
   }
-  // 自动使用默认预置账号向 SQLite 认证登录
   try {
-    const user = await authApi.login({
+    const res = await authApi.login({
       username: defaultUsernameMap[props.role],
       password: '123456',
       role: props.role,
     });
-    setActiveUser(user);
+    setActiveSession(res.token, res.user);
   } catch (err) {
     console.error('自动认证默认账号失败：', err);
   }
