@@ -24,7 +24,7 @@
           <span>
             我的电子病历与跨院限时授权列表
             <a-tag v-if="currentPatient" color="cyan" style="margin-left: 8px;">
-              患者：{{ currentPatient.realName }}（{{ currentPatient.username }}）
+              患者：{{ currentPatient.realName }}（{{ currentPatient.patientCode || currentPatient.username }}）
             </a-tag>
           </span>
         </template>
@@ -202,7 +202,7 @@ import type {
   UserAccount,
   VerifiedRecordDetail,
 } from '../types';
-import { copyToClipboard } from '../utils';
+import { copyToClipboard, fetchAllRecordPages } from '../utils';
 import AccountBar from '../components/AccountBar.vue';
 import BlockDrawer from '../components/BlockDrawer.vue';
 import RecordDetailModal from '../components/RecordDetailModal.vue';
@@ -260,11 +260,12 @@ const loadRecords = async () => {
   if (!currentPatient.value) return;
   loading.value = true;
   try {
-    const res = await patientApi.listRecords({
-      pageSize: 50,
-      authFilter: authFilter.value,
-    });
-    records.value = res.records || [];
+    const res = await fetchAllRecordPages(
+      patientApi.listRecords,
+      { authFilter: authFilter.value },
+      50
+    );
+    records.value = res.records;
   } catch (err: any) {
     message.error(err.message || '加载个人病历列表失败');
   } finally {

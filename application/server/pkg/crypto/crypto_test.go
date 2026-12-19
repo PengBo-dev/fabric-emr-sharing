@@ -108,3 +108,27 @@ func TestLoadOrCreateSecret(t *testing.T) {
 		t.Fatalf("expected key file to exist: %v", err)
 	}
 }
+
+func TestGeneratePatientCode(t *testing.T) {
+	c1, err := GeneratePatientCode()
+	if err != nil {
+		t.Fatalf("GeneratePatientCode error: %v", err)
+	}
+	if len(c1) != 10 || c1[:4] != "PAT-" {
+		t.Fatalf("unexpected patient code format: %q", c1)
+	}
+	if _, err := hex.DecodeString(c1[4:]); err != nil {
+		t.Fatalf("patient code suffix must be hex: %q (%v)", c1, err)
+	}
+	seen := map[string]bool{c1: true}
+	for i := 0; i < 10; i++ {
+		c, err := GeneratePatientCode()
+		if err != nil {
+			t.Fatalf("GeneratePatientCode error: %v", err)
+		}
+		seen[c] = true
+	}
+	if len(seen) < 2 {
+		t.Fatalf("expected random patient codes, got only %v", seen)
+	}
+}

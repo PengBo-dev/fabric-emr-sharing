@@ -16,7 +16,7 @@
         type="warning"
         show-icon
         :message="alertTitle"
-        :description="payload.reason"
+        :description="normalizedReason"
         style="margin-bottom: 16px;"
       />
 
@@ -30,13 +30,14 @@
           <a-tag v-else color="default">NONE（未获患者授权）</a-tag>
         </a-descriptions-item>
         <a-descriptions-item v-if="payload.expiresAt" label="授权到期时间">
-          <span>{{ new Date(payload.expiresAt).toLocaleString() }}</span>
+          <span>{{ formatDateTimeCN(payload.expiresAt) }}</span>
         </a-descriptions-item>
         <a-descriptions-item label="安全处置结果">
           后端已直接阻断链下 SQLite 读取与解密流程，未泄露任何患者姓名、诊断摘要或病历正文
         </a-descriptions-item>
         <a-descriptions-item v-if="payload.auditTxId" label="链上拦截审计 TxID">
           <span class="mono">{{ payload.auditTxId }}</span>
+          <a-tag v-if="payload.deduplicated" color="blue" style="margin-left: 8px;">60 秒内已复用既有拦截记录</a-tag>
         </a-descriptions-item>
       </a-descriptions>
     </div>
@@ -53,6 +54,7 @@ import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { StopFilled } from '@ant-design/icons-vue';
 import type { AccessDeniedPayload } from '../types';
+import { formatDateTimeCN, normalizeUtcInText } from '../utils';
 
 const router = useRouter();
 
@@ -64,6 +66,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void;
 }>();
+
+const normalizedReason = computed(() => normalizeUtcInText(props.payload?.reason));
 
 const alertTitle = computed(() => {
   if (props.payload?.authStatus === 'REVOKED') {

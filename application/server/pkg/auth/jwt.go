@@ -18,13 +18,14 @@ const contextClaimsKey = "authClaims"
 
 // Claims JWT 载荷声明
 type Claims struct {
-	Username   string `json:"sub"`
-	RealName   string `json:"name"`
-	Role       string `json:"role"`
-	OrgMSP     string `json:"orgMsp"`
-	Department string `json:"department"`
-	IssuedAt   int64  `json:"iat"`
-	ExpiresAt  int64  `json:"exp"`
+	Username    string `json:"sub"`
+	RealName    string `json:"name"`
+	Role        string `json:"role"`
+	OrgMSP      string `json:"orgMsp"`
+	Department  string `json:"department"`
+	PatientCode string `json:"patientCode,omitempty"`
+	IssuedAt    int64  `json:"iat"`
+	ExpiresAt   int64  `json:"exp"`
 }
 
 type jwtHeader struct {

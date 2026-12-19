@@ -21,8 +21,29 @@ type EMRHandler struct {
 
 func NewEMRHandler() *EMRHandler {
 	return &EMRHandler{
-		emrService: &service.EMRService{},
+		emrService: service.NewEMRService(),
 	}
+}
+
+func roleToOrgKey(role string) string {
+	switch role {
+	case "PATIENT":
+		return service.ORG_PATIENT
+	case "HOSPITAL_B":
+		return service.ORG_HOSPITAL_B
+	default:
+		return service.ORG_HOSPITAL_A
+	}
+}
+
+func claimsPatientIdentifier(claims *auth.Claims) string {
+	if claims == nil {
+		return ""
+	}
+	if code := strings.TrimSpace(claims.PatientCode); code != "" {
+		return code
+	}
+	return strings.TrimSpace(claims.Username)
 }
 
 // handleServiceError 统一区分链上越权拦截(403)、链下数据篡改告警(409/4091)与常规错误(500)
@@ -40,11 +61,12 @@ func handleServiceError(c *gin.Context, err error) {
 
 func issueUserToken(u *sqlite.User) (string, error) {
 	return auth.GenerateToken(auth.Claims{
-		Username:   u.Username,
-		RealName:   u.RealName,
-		Role:       u.Role,
-		OrgMSP:     u.OrgMSP,
-		Department: u.Department,
+		Username:    u.Username,
+		RealName:    u.RealName,
+		Role:        u.Role,
+		OrgMSP:      u.OrgMSP,
+		Department:  u.Department,
+		PatientCode: u.PatientCode,
 	}, config.GlobalConfig.Security.JWTSecretBytes, tokenTTL)
 }
 
@@ -201,14 +223,14 @@ func (h *EMRHandler) HospitalABlockList(c *gin.Context) {
 
 // ==================== 患者端（Org2MSP） ====================
 
-// PatientListRecords 患者查询本人名下病历及授权状态（强制绑定 JWT 中的患者身份）
+// PatientListRecords 患者查询本人名下病历及授权状态（强制绑定 JWT 中的患者随机编码）
 func (h *EMRHandler) PatientListRecords(c *gin.Context) {
 	claims := auth.GetClaims(c)
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
 	bookmark := c.DefaultQuery("bookmark", "")
 	authFilter := c.DefaultQuery("authFilter", "")
 
-	res, err := h.emrService.QueryRecordList(service.ORG_PATIENT, "PATIENT", int32(pageSize), bookmark, claims.Username, authFilter)
+	res, err := h.emrService.QueryRecordList(service.ORG_PATIENT, "PATIENT", int32(pageSize), bookmark, claimsPatientIdentifier(claims), authFilter)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -220,8 +242,9 @@ func (h *EMRHandler) PatientListRecords(c *gin.Context) {
 func (h *EMRHandler) PatientViewRecord(c *gin.Context) {
 	claims := auth.GetClaims(c)
 	id := c.Param("id")
+	patientIdent := claimsPatientIdentifier(claims)
 
-	detail, err := h.emrService.ViewOwnRecord(service.ORG_PATIENT, id, claims.Username, claims.Username, claims.RealName)
+	detail, err := h.emrService.ViewOwnRecord(service.ORG_PATIENT, id, patientIdent, patientIdent, claims.RealName)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -241,7 +264,7 @@ func (h *EMRHandler) PatientGrantAccess(c *gin.Context) {
 		req.DurationMinutes = 1440
 	}
 
-	if err := h.emrService.GrantHospitalBAccess(id, claims.Username, claims.RealName, req.DurationMinutes); err != nil {
+	if err := h.emrService.GrantHospitalBAccess(id, claimsPatientIdentifier(claims), claims.RealName, req.DurationMinutes); err != nil {
 		handleServiceError(c, err)
 		return
 	}
@@ -253,7 +276,7 @@ func (h *EMRHandler) PatientRevokeAccess(c *gin.Context) {
 	claims := auth.GetClaims(c)
 	id := c.Param("id")
 
-	if err := h.emrService.RevokeHospitalBAccess(id, claims.Username, claims.RealName); err != nil {
+	if err := h.emrService.RevokeHospitalBAccess(id, claimsPatientIdentifier(claims), claims.RealName); err != nil {
 		handleServiceError(c, err)
 		return
 	}
@@ -316,11 +339,18 @@ func (h *EMRHandler) HospitalBBlockList(c *gin.Context) {
 
 // ==================== 链上审计日志 ====================
 
-// QueryAuditLogs 查询链上操作审计日志
+// QueryAuditLogs 按登录角色所属组织查询链上操作审计日志（患者角色强制仅返回本人病历相关记录）
 func (h *EMRHandler) QueryAuditLogs(c *gin.Context) {
+	claims := auth.GetClaims(c)
 	recordID := c.DefaultQuery("recordId", "")
 	action := c.DefaultQuery("action", "")
-	logs, err := h.emrService.QueryAuditLogs(recordID, action)
+	orgKey := roleToOrgKey(claims.Role)
+	patientFilter := ""
+	if claims.Role == "PATIENT" {
+		patientFilter = claimsPatientIdentifier(claims)
+	}
+
+	logs, err := h.emrService.QueryAuditLogs(orgKey, recordID, action, patientFilter)
 	if err != nil {
 		handleServiceError(c, err)
 		return
@@ -328,11 +358,12 @@ func (h *EMRHandler) QueryAuditLogs(c *gin.Context) {
 	utils.Success(c, logs)
 }
 
-// AuditBlockList 审计日志页区块浏览器
+// AuditBlockList 审计日志页区块浏览器（按登录角色对应组织视角查询）
 func (h *EMRHandler) AuditBlockList(c *gin.Context) {
+	claims := auth.GetClaims(c)
 	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "10"))
 	pageNum, _ := strconv.Atoi(c.DefaultQuery("pageNum", "1"))
-	res, err := h.emrService.QueryBlockList(service.ORG_HOSPITAL_A, pageSize, pageNum)
+	res, err := h.emrService.QueryBlockList(roleToOrgKey(claims.Role), pageSize, pageNum)
 	if err != nil {
 		utils.ServerError(c, err.Error())
 		return

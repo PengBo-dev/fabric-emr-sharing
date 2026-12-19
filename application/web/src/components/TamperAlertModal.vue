@@ -36,24 +36,42 @@
         </a-descriptions-item>
         <a-descriptions-item v-if="payload.auditTxId" label="链上告警存证 TxID" :span="2">
           <span class="mono-text">{{ payload.auditTxId }}</span>
+          <a-tag v-if="payload.alertDeduplicated" color="green" style="margin-left: 8px;">已复用既有告警存证（未重复写区块）</a-tag>
+        </a-descriptions-item>
+        <a-descriptions-item v-else-if="payload.alertPersistError" label="链上告警状态" :span="2">
+          <a-tag color="warning">链上告警暂未写入：{{ payload.alertPersistError }}</a-tag>
         </a-descriptions-item>
       </a-descriptions>
 
       <div class="hash-compare-box">
         <div class="hash-row expected">
           <div class="hash-header">
-            <span class="hash-title">区块链存证原始哈希（SHA-256）</span>
+            <span class="hash-title">区块链存证原始哈希（明文载荷 SHA-256）</span>
             <a-tag color="green">链上不可篡改基准</a-tag>
           </div>
           <div class="hash-code">{{ payload.expectedHash }}</div>
         </div>
 
-        <div class="hash-divider">⚡ 完整性校验结果：不匹配（Tampered）</div>
+        <div class="hash-divider">
+          {{
+            payload.corruptedRaw
+              ? '⚡ 校验结果：AES-256-GCM 认证解密失败，无法还原原文（已留存损坏密文摘要）'
+              : '⚡ 完整性校验结果：解密明文哈希不匹配（Tampered）'
+          }}
+        </div>
 
         <div class="hash-row actual">
           <div class="hash-header">
-            <span class="hash-title">本地 SQLite 重算哈希（SHA-256）</span>
-            <a-tag color="red">链下数据已被篡改</a-tag>
+            <span class="hash-title">
+              {{
+                payload.corruptedRaw
+                  ? '损坏密文留证摘要（SHA-256，GCM 解密已先失败）'
+                  : '解密明文重算哈希（SHA-256）'
+              }}
+            </span>
+            <a-tag color="red">
+              {{ payload.corruptedRaw ? '密文认证标签损坏' : '明文哈希不匹配' }}
+            </a-tag>
           </div>
           <div class="hash-code mismatch">{{ payload.actualHash }}</div>
         </div>

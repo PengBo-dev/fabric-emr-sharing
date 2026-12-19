@@ -28,7 +28,7 @@
           <div class="card-extra">
             <a-input-search
               v-model:value="keyword"
-              placeholder="按病历编号 / 患者账号 / 科室检索"
+              placeholder="按病历编号 / 患者编码 / 科室检索"
               style="width: 245px"
               allow-clear
             />
@@ -66,7 +66,7 @@
 
               <template v-else-if="column.key === 'patient'">
                 <span>{{ record.patientMasked || record.patientName }}</span>
-                <span style="color: rgba(0,0,0,0.45); font-size: 12px;">（{{ record.patientId }}）</span>
+                <span style="color: rgba(0,0,0,0.45); font-size: 12px;">（{{ record.patientCode || record.patientId }}）</span>
               </template>
 
               <template v-else-if="column.key === 'source'">
@@ -170,7 +170,7 @@ import type {
   UserAccount,
   VerifiedRecordDetail,
 } from '../types';
-import { copyToClipboard } from '../utils';
+import { copyToClipboard, fetchAllRecordPages } from '../utils';
 import AccountBar from '../components/AccountBar.vue';
 import BlockDrawer from '../components/BlockDrawer.vue';
 import RecordDetailModal from '../components/RecordDetailModal.vue';
@@ -211,7 +211,7 @@ const filteredRecords = computed(() => {
     (r) =>
       r.id.toLowerCase().includes(kw) ||
       (r.patientMasked || '').toLowerCase().includes(kw) ||
-      r.patientId.toLowerCase().includes(kw) ||
+      (r.patientCode || r.patientId).toLowerCase().includes(kw) ||
       r.department.toLowerCase().includes(kw)
   );
 });
@@ -226,11 +226,12 @@ const formatShortTime = (t?: string) => {
 const loadRecords = async () => {
   loading.value = true;
   try {
-    const res = await hospitalBApi.listRecords({
-      pageSize: 50,
-      authFilter: authFilter.value,
-    });
-    records.value = res.records || [];
+    const res = await fetchAllRecordPages(
+      hospitalBApi.listRecords,
+      { authFilter: authFilter.value },
+      50
+    );
+    records.value = res.records;
   } catch (err: any) {
     message.error(err.message || '加载链上病历索引失败');
   } finally {

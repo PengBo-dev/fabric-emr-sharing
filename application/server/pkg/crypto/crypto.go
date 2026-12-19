@@ -159,6 +159,15 @@ func MaskName(name string) string {
 	return string(runes[0]) + strings.Repeat("*", len(runes)-1)
 }
 
+// GeneratePatientCode 生成不含个人信息的随机患者唯一编码（格式：PAT-XXXXXX）
+func GeneratePatientCode() (string, error) {
+	buf := make([]byte, 3)
+	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
+		return "", fmt.Errorf("生成患者随机编码失败：%w", err)
+	}
+	return "PAT-" + strings.ToUpper(hex.EncodeToString(buf)), nil
+}
+
 func decodeSecretInput(raw string, exactLen int) ([]byte, error) {
 	raw = strings.TrimSpace(raw)
 	if len(raw) == exactLen {

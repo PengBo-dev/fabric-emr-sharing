@@ -69,7 +69,7 @@
 
               <template v-else-if="column.key === 'patient'">
                 <span>{{ record.patientName }}</span>
-                <span style="color: rgba(0,0,0,0.45); font-size: 12px;">（{{ record.patientId }}）</span>
+                <span style="color: rgba(0,0,0,0.45); font-size: 12px;">（{{ record.patientCode || record.patientId }}）</span>
               </template>
 
               <template v-else-if="column.key === 'diagnosisTitle'">
@@ -147,7 +147,7 @@
             <a-form-item label="就诊患者（关联 SQLite 患者账号）" name="patientId">
               <a-select v-model:value="formState.patientId" placeholder="请选择就诊患者">
                 <a-select-option v-for="p in patientOptions" :key="p.username" :value="p.username">
-                  {{ p.realName }}（{{ p.username }}）
+                  {{ p.realName }}（{{ p.patientCode || p.username }}）
                 </a-select-option>
               </a-select>
             </a-form-item>
@@ -223,7 +223,7 @@ import type {
   UserAccount,
   VerifiedRecordDetail,
 } from '../types';
-import { copyToClipboard, generateRecordID, generateSampleEMR } from '../utils';
+import { copyToClipboard, fetchAllRecordPages, generateRecordID, generateSampleEMR } from '../utils';
 import AccountBar from '../components/AccountBar.vue';
 import BlockDrawer from '../components/BlockDrawer.vue';
 import RecordDetailModal from '../components/RecordDetailModal.vue';
@@ -282,7 +282,7 @@ const filteredRecords = computed(() => {
     (r) =>
       r.id.toLowerCase().includes(kw) ||
       r.patientName.toLowerCase().includes(kw) ||
-      r.patientId.toLowerCase().includes(kw) ||
+      (r.patientCode || r.patientId).toLowerCase().includes(kw) ||
       r.diagnosisTitle.toLowerCase().includes(kw)
   );
 });
@@ -310,12 +310,13 @@ const loadPatients = async () => {
 const loadRecords = async () => {
   loading.value = true;
   try {
-    const res = await hospitalAApi.listRecords({
-      pageSize: 50,
-      authFilter: authFilter.value,
-    });
-    records.value = res.records || [];
-    totalCount.value = res.recordsCount ?? records.value.length;
+    const res = await fetchAllRecordPages(
+      hospitalAApi.listRecords,
+      { authFilter: authFilter.value },
+      50
+    );
+    records.value = res.records;
+    totalCount.value = res.recordsCount;
   } catch (err: any) {
     message.error(err.message || '加载病历列表失败');
   } finally {

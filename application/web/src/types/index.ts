@@ -40,6 +40,7 @@ export interface UserAccount {
   role: 'HOSPITAL_A' | 'PATIENT' | 'HOSPITAL_B';
   orgMsp: string;
   department: string;
+  patientCode?: string;
   createdAt: string;
 }
 
@@ -55,6 +56,7 @@ export type HospitalBAuthStatus = 'NONE' | 'GRANTED' | 'REVOKED' | 'EXPIRED';
 export interface MedicalRecordMeta {
   id: string;
   patientId: string;
+  patientCode?: string;
   patientMasked: string;
   patientName: string;
   department: string;
@@ -93,6 +95,7 @@ export interface AccessDeniedPayload {
   expiresAt?: string;
   reason: string;
   auditTxId?: string;
+  deduplicated?: boolean;
 }
 
 // 链下 SQLite 篡改告警详情
@@ -105,6 +108,8 @@ export interface DataTamperedPayload {
   actualHash: string;
   corruptedRaw: boolean;
   auditTxId?: string;
+  alertDeduplicated?: boolean;
+  alertPersistError?: string;
   reason: string;
 }
 
@@ -113,6 +118,7 @@ export interface AuditLogItem {
   logId: string;
   txId: string;
   recordId: string;
+  patientId?: string;
   action:
     | 'REGISTER_RECORD'
     | 'GRANT_ACCESS'

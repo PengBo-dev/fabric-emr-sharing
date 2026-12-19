@@ -21,6 +21,9 @@
       <a-card :bordered="false">
         <template #title>
           <span>链上审计记录列表</span>
+          <a-tag v-if="auditRole === 'PATIENT'" color="green" style="margin-left: 10px;">
+            已按患者身份隔离 · 仅展示本人病历相关记录
+          </a-tag>
         </template>
 
         <template #extra>
@@ -86,8 +89,8 @@
               </template>
 
               <template v-else-if="column.key === 'detail'">
-                <a-tooltip :title="record.detail">
-                  <span class="detail-ellipsis">{{ record.detail }}</span>
+                <a-tooltip :title="normalizeUtcInText(record.detail)">
+                  <span class="detail-ellipsis">{{ normalizeUtcInText(record.detail) }}</span>
                 </a-tooltip>
               </template>
 
@@ -115,7 +118,7 @@ import { message } from 'ant-design-vue';
 import { ReloadOutlined, CopyOutlined } from '@ant-design/icons-vue';
 import { auditApi } from '../api';
 import type { AuditLogItem, UserAccount } from '../types';
-import { copyToClipboard } from '../utils';
+import { copyToClipboard, normalizeUtcInText } from '../utils';
 import AccountBar from '../components/AccountBar.vue';
 import BlockDrawer from '../components/BlockDrawer.vue';
 

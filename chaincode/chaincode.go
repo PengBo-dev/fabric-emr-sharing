@@ -21,9 +21,10 @@ type SmartContract struct {
 
 // 复合键对象类型常量
 const (
-	DOC_MEDICAL_RECORD = "EMR_RECORD" // 病历链上脱敏元数据与存证哈希
-	DOC_AUTHORIZATION  = "EMR_AUTH"   // 患者跨院授权关系
-	DOC_AUDIT_LOG      = "EMR_AUDIT"  // 链上全流程操作审计日志
+	DOC_MEDICAL_RECORD = "EMR_RECORD"       // 病历链上脱敏元数据与存证哈希
+	DOC_AUTHORIZATION  = "EMR_AUTH"         // 患者跨院授权关系
+	DOC_AUDIT_LOG      = "EMR_AUDIT"        // 链上全流程操作审计日志
+	DOC_TAMPER_DEDUP   = "EMR_TAMPER_DEDUP" // 篡改告警链上去重索引
 )
 
 // 三个联盟链组织 MSP ID 映射
@@ -102,10 +103,11 @@ type AuditLog struct {
 	LogID        string `json:"logId"`        // 日志唯一ID
 	TxID         string `json:"txId"`         // 区块链交易哈希ID
 	RecordID     string `json:"recordId"`     // 关联病历ID
+	PatientID    string `json:"patientId"`    // 所属患者脱敏随机编码（用于患者维度审计隔离）
 	Action       string `json:"action"`       // 操作类型
 	OperatorOrg  string `json:"operatorOrg"`  // 操作组织 MSP ID
 	OperatorRole string `json:"operatorRole"` // 操作组织角色名称
-	OperatorID   string `json:"operatorId"`   // 操作人账号
+	OperatorID   string `json:"operatorId"`   // 操作人标识
 	OperatorName string `json:"operatorName"` // 操作人脱敏/机构姓名
 	Result       string `json:"result"`       // SUCCESS / DENIED / ALERT
 	Detail       string `json:"detail"`       // 审计详情说明（不含明文病历与诊断）
@@ -200,10 +202,25 @@ func applyLiveAuthStatus(rec *MedicalRecord, now time.Time) {
 	}
 }
 
+var cnTimeZone = time.FixedZone("CST", 8*3600)
+
+// formatCNTime 将链上 RFC3339 UTC 时间确定性格式化为北京时间（UTC+8），保证多节点背书一致且与前端同屏统一
+func formatCNTime(rfc3339 string) string {
+	trimmed := strings.TrimSpace(rfc3339)
+	if trimmed == "" {
+		return "-"
+	}
+	parsed, err := time.Parse(time.RFC3339, trimmed)
+	if err != nil {
+		return trimmed
+	}
+	return parsed.In(cnTimeZone).Format("2006-01-02 15:04:05 (UTC+8)")
+}
+
 // 写入链上审计日志
 func (s *SmartContract) writeAuditLog(
 	ctx contractapi.TransactionContextInterface,
-	recordID, action, operatorID, operatorName, result, detail string,
+	recordID, patientID, action, operatorID, operatorName, result, detail string,
 ) error {
 	mspID, err := s.getClientIdentityMSPID(ctx)
 	if err != nil {
@@ -232,6 +249,7 @@ func (s *SmartContract) writeAuditLog(
 		LogID:        fmt.Sprintf("LOG-%s", shortTx),
 		TxID:         txID,
 		RecordID:     recordID,
+		PatientID:    strings.TrimSpace(patientID),
 		Action:       action,
 		OperatorOrg:  mspID,
 		OperatorRole: orgRoleName(mspID),
@@ -353,7 +371,7 @@ func (s *SmartContract) CreateMedicalRecord(
 
 	detail := fmt.Sprintf("医院甲医生[%s]为患者[%s(%s)]登记脱敏病历索引，科室：%s，载荷SHA-256：%s",
 		doctorName, patientMasked, patientID, department, record.ContentHash)
-	return s.writeAuditLog(ctx, id, ACTION_REGISTER_RECORD, doctorID, doctorName, RESULT_SUCCESS, detail)
+	return s.writeAuditLog(ctx, id, patientID, ACTION_REGISTER_RECORD, doctorID, doctorName, RESULT_SUCCESS, detail)
 }
 
 // GrantAccess 患者授予医院乙限时查看权限（仅 Org2MSP 患者端可调用）
@@ -458,8 +476,8 @@ func (s *SmartContract) GrantAccess(
 	}
 
 	detail := fmt.Sprintf("患者[%s(%s)]授权[%s(%s)]调阅病历[%s]，时长 %d 分钟，有效期至 %s",
-		patientMasked, patientID, orgRoleName(targetOrg), targetOrg, recordID, durationMinutes, expiresAt)
-	return s.writeAuditLog(ctx, recordID, ACTION_GRANT_ACCESS, patientID, patientMasked, RESULT_SUCCESS, detail)
+		patientMasked, patientID, orgRoleName(targetOrg), targetOrg, recordID, durationMinutes, formatCNTime(expiresAt))
+	return s.writeAuditLog(ctx, recordID, patientID, ACTION_GRANT_ACCESS, patientID, patientMasked, RESULT_SUCCESS, detail)
 }
 
 // RevokeAccess 患者撤销目标医院的病历查看权限（仅 Org2MSP 患者端可调用）
@@ -557,7 +575,7 @@ func (s *SmartContract) RevokeAccess(
 
 	detail := fmt.Sprintf("患者[%s(%s)]撤销了[%s(%s)]对病历[%s]的调阅权限",
 		patientMasked, patientID, orgRoleName(targetOrg), targetOrg, recordID)
-	return s.writeAuditLog(ctx, recordID, ACTION_REVOKE_ACCESS, patientID, patientMasked, RESULT_SUCCESS, detail)
+	return s.writeAuditLog(ctx, recordID, patientID, ACTION_REVOKE_ACCESS, patientID, patientMasked, RESULT_SUCCESS, detail)
 }
 
 // evaluateAccess 只读内部验权辅助（校验未授权、已撤权、已过期与有效授权）
@@ -604,7 +622,7 @@ func (s *SmartContract) evaluateAccess(
 
 	if auth.Status == AUTH_REVOKED {
 		reason := fmt.Sprintf("调阅被拦截：患者[%s]已于 %s 撤销医院乙对病历[%s]的访问授权",
-			record.PatientMasked, auth.RevokeTime, recordID)
+			record.PatientMasked, formatCNTime(auth.RevokeTime), recordID)
 		return &AccessCheckResult{
 			Allowed:    false,
 			AuthStatus: AUTH_REVOKED,
@@ -629,7 +647,7 @@ func (s *SmartContract) evaluateAccess(
 		exp, parseErr := time.Parse(time.RFC3339, auth.ExpiresAt)
 		if parseErr == nil && !txNow.Before(exp) {
 			reason := fmt.Sprintf("调阅被拦截：患者[%s]授予医院乙的病历[%s]访问权限已于 %s 过期",
-				record.PatientMasked, recordID, auth.ExpiresAt)
+				record.PatientMasked, recordID, formatCNTime(auth.ExpiresAt))
 			return &AccessCheckResult{
 				Allowed:    false,
 				AuthStatus: AUTH_EXPIRED,
@@ -688,27 +706,91 @@ func (s *SmartContract) VerifyAndLogAccess(
 		return nil, fmt.Errorf("调阅医生账号与姓名不能为空")
 	}
 
+	record, _, err := s.getRecordInternal(ctx, recordID)
+	if err != nil {
+		return nil, err
+	}
+
 	res, err := s.evaluateAccess(ctx, recordID, clientMSPID)
 	if err != nil {
 		return nil, err
 	}
 
 	if !res.Allowed {
-		if err := s.writeAuditLog(ctx, recordID, ACTION_ACCESS_DENIED, doctorID, doctorName, RESULT_DENIED, res.Reason); err != nil {
+		if err := s.writeAuditLog(ctx, recordID, record.PatientID, ACTION_ACCESS_DENIED, doctorID, doctorName, RESULT_DENIED, res.Reason); err != nil {
 			return nil, err
 		}
 		return res, nil
 	}
 
 	detail := fmt.Sprintf("医院乙医生[%s(%s)]跨院调阅病历[%s]，链上有效授权与链下完整性核验通过，有效期至 %s",
-		doctorName, doctorID, recordID, res.ExpiresAt)
-	if err := s.writeAuditLog(ctx, recordID, ACTION_ACCESS_VIEW, doctorID, doctorName, RESULT_SUCCESS, detail); err != nil {
+		doctorName, doctorID, recordID, formatCNTime(res.ExpiresAt))
+	if err := s.writeAuditLog(ctx, recordID, record.PatientID, ACTION_ACCESS_VIEW, doctorID, doctorName, RESULT_SUCCESS, detail); err != nil {
 		return nil, err
 	}
 	return res, nil
 }
 
-// ReportTamperAlert 链下 SQLite 数据完整性校验失败时上链存证篡改告警（严格核验组织身份、病历存在及哈希真实性）
+// LogDeniedAccess 医院乙预检未通过时专用拦截记账：仅在提交瞬间仍无权限时写入 ACCESS_DENIED；
+// 若并发窗口内患者刚好授权（Allowed=true），则不写入任何审计日志，交由后端无缝转入解密校验与 VerifyAndLogAccess
+func (s *SmartContract) LogDeniedAccess(
+	ctx contractapi.TransactionContextInterface,
+	recordID string,
+	doctorID string,
+	doctorName string,
+) (*AccessCheckResult, error) {
+	clientMSPID, err := s.getClientIdentityMSPID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if clientMSPID != HOSPITAL_B_MSPID {
+		return nil, fmt.Errorf("权限拒绝：仅医院乙（%s）可调用跨院拦截记账接口", HOSPITAL_B_MSPID)
+	}
+	doctorID = strings.TrimSpace(doctorID)
+	doctorName = strings.TrimSpace(doctorName)
+	if doctorID == "" || doctorName == "" {
+		return nil, fmt.Errorf("调阅医生账号与姓名不能为空")
+	}
+
+	record, _, err := s.getRecordInternal(ctx, recordID)
+	if err != nil {
+		return nil, err
+	}
+
+	res, err := s.evaluateAccess(ctx, recordID, clientMSPID)
+	if err != nil {
+		return nil, err
+	}
+	if !res.Allowed {
+		if err := s.writeAuditLog(ctx, recordID, record.PatientID, ACTION_ACCESS_DENIED, doctorID, doctorName, RESULT_DENIED, res.Reason); err != nil {
+			return nil, err
+		}
+	}
+	return res, nil
+}
+
+// QueryTamperAlert 只读查询同一病历与异常哈希是否已有链上告警存证，存在则返回既有 TxID
+func (s *SmartContract) QueryTamperAlert(
+	ctx contractapi.TransactionContextInterface,
+	recordID string,
+	actualHash string,
+) (string, error) {
+	actualHash = strings.ToLower(strings.TrimSpace(actualHash))
+	if strings.TrimSpace(recordID) == "" || !isValidHexSHA256(actualHash) {
+		return "", nil
+	}
+	dedupKey, err := ctx.GetStub().CreateCompositeKey(DOC_TAMPER_DEDUP, []string{strings.TrimSpace(recordID), actualHash})
+	if err != nil {
+		return "", fmt.Errorf("创建告警去重键失败：%v", err)
+	}
+	existing, err := ctx.GetStub().GetState(dedupKey)
+	if err != nil {
+		return "", fmt.Errorf("查询告警去重状态失败：%v", err)
+	}
+	return strings.TrimSpace(string(existing)), nil
+}
+
+// ReportTamperAlert 链下 SQLite 数据完整性校验失败时上链存证篡改告警（严格核验组织身份、病历存在及哈希真实性，并按病历+异常哈希去重）
 func (s *SmartContract) ReportTamperAlert(
 	ctx contractapi.TransactionContextInterface,
 	recordID string,
@@ -716,6 +798,7 @@ func (s *SmartContract) ReportTamperAlert(
 	operatorName string,
 	expectedHash string,
 	actualHash string,
+	corruptedRaw bool,
 ) (string, error) {
 	clientMSPID, err := s.getClientIdentityMSPID(ctx)
 	if err != nil {
@@ -747,12 +830,30 @@ func (s *SmartContract) ReportTamperAlert(
 		return "", fmt.Errorf("告警校验失败：实算哈希与链上存证哈希一致，不允许提交虚假篡改告警")
 	}
 
-	detail := fmt.Sprintf("严重安全告警：病历[%s]链下SQLite数据完整性校验失败！链上存证哈希=%s，链下重算哈希=%s",
-		recordID, record.ContentHash, actualHash)
-	if err := s.writeAuditLog(ctx, recordID, ACTION_TAMPER_DETECTED, operatorID, operatorName, RESULT_ALERT, detail); err != nil {
+	dedupKey, err := ctx.GetStub().CreateCompositeKey(DOC_TAMPER_DEDUP, []string{record.ID, actualHash})
+	if err != nil {
+		return "", fmt.Errorf("创建告警去重键失败：%v", err)
+	}
+	if existing, gErr := ctx.GetStub().GetState(dedupKey); gErr == nil && len(existing) > 0 {
+		return strings.TrimSpace(string(existing)), nil
+	}
+
+	var detail string
+	if corruptedRaw {
+		detail = fmt.Sprintf("严重安全告警：病历[%s]链下SQLite密文认证失败（AES-256-GCM 解密失败，无法还原明文）！链上原始明文哈希=%s，异常密文留证摘要=%s",
+			recordID, record.ContentHash, actualHash)
+	} else {
+		detail = fmt.Sprintf("严重安全告警：病历[%s]链下SQLite解密明文完整性校验失败！链上存证哈希=%s，解密明文重算SHA-256=%s",
+			recordID, record.ContentHash, actualHash)
+	}
+	if err := s.writeAuditLog(ctx, recordID, record.PatientID, ACTION_TAMPER_DETECTED, operatorID, operatorName, RESULT_ALERT, detail); err != nil {
 		return "", err
 	}
-	return ctx.GetStub().GetTxID(), nil
+	txID := ctx.GetStub().GetTxID()
+	if err := ctx.GetStub().PutState(dedupKey, []byte(txID)); err != nil {
+		return "", fmt.Errorf("保存告警去重索引失败：%v", err)
+	}
+	return txID, nil
 }
 
 // QueryMedicalRecord 查询单条链上脱敏病历元数据（动态计算授权过期状态）
@@ -910,17 +1011,21 @@ func (s *SmartContract) QueryMedicalRecordList(
 	}, nil
 }
 
-// QueryAuditLogs 查询链上操作审计日志列表（按时间倒序排列，支持按病历ID和操作类型筛选）
+// QueryAuditLogs 查询链上操作审计日志列表（按时间倒序排列，支持按病历ID、操作类型和患者编码筛选）
 func (s *SmartContract) QueryAuditLogs(
 	ctx contractapi.TransactionContextInterface,
 	recordID string,
 	actionFilter string,
+	patientIDFilter string,
 ) ([]AuditLog, error) {
 	iterator, err := ctx.GetStub().GetStateByPartialCompositeKey(DOC_AUDIT_LOG, []string{})
 	if err != nil {
 		return nil, fmt.Errorf("查询链上审计日志失败：%v", err)
 	}
 	defer iterator.Close()
+
+	patientIDFilter = strings.TrimSpace(patientIDFilter)
+	recordOwnerCache := make(map[string]string)
 
 	logs := make([]AuditLog, 0)
 	for iterator.HasNext() {
@@ -937,6 +1042,20 @@ func (s *SmartContract) QueryAuditLogs(
 		}
 		if actionFilter != "" && item.Action != actionFilter {
 			continue
+		}
+		if patientIDFilter != "" {
+			ownerID := strings.TrimSpace(item.PatientID)
+			if ownerID == "" && item.RecordID != "" {
+				if cached, ok := recordOwnerCache[item.RecordID]; ok {
+					ownerID = cached
+				} else if rec, _, rErr := s.getRecordInternal(ctx, item.RecordID); rErr == nil && rec != nil {
+					ownerID = rec.PatientID
+					recordOwnerCache[item.RecordID] = ownerID
+				}
+			}
+			if ownerID != patientIDFilter {
+				continue
+			}
 		}
 		logs = append(logs, item)
 	}
