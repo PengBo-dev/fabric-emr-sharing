@@ -228,14 +228,14 @@ const showTamperModal = ref(false);
 const tamperPayload = ref<DataTamperedPayload | null>(null);
 
 const columns = [
-  { title: '病历编号', dataIndex: 'id', key: 'id', width: 195 },
-  { title: '录入医院 / 科室', key: 'hospitalDept', width: 160 },
-  { title: '主诊医生', dataIndex: 'doctorName', key: 'doctorName', width: 135 },
-  { title: '诊断摘要（本人解密可见）', dataIndex: 'diagnosisTitle', key: 'diagnosisTitle', width: 245, ellipsis: true },
-  { title: '链上存证 SHA-256 哈希', dataIndex: 'contentHash', key: 'contentHash', width: 195 },
-  { title: '对医院乙授权状态与有效期', key: 'authStatus', width: 215 },
+  { title: '病历编号', dataIndex: 'id', key: 'id', width: 175 },
+  { title: '录入医院 / 科室', key: 'hospitalDept', width: 155 },
+  { title: '主诊医生', dataIndex: 'doctorName', key: 'doctorName', width: 125 },
+  { title: '诊断摘要（本人解密可见）', dataIndex: 'diagnosisTitle', key: 'diagnosisTitle', width: 260, ellipsis: true },
+  { title: '链上存证 SHA-256 哈希', dataIndex: 'contentHash', key: 'contentHash', width: 175 },
+  { title: '对医院乙授权状态与有效期', key: 'authStatus', width: 200 },
   { title: '更新时间', dataIndex: 'updateTime', key: 'updateTime', width: 165 },
-  { title: '数据主权操作', key: 'action', width: 215, fixed: 'right' as const },
+  { title: '数据主权操作', key: 'action', width: 210, fixed: 'right' as const },
 ];
 
 const filteredRecords = computed(() => {

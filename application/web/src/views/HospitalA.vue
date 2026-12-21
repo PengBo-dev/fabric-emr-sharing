@@ -264,14 +264,14 @@ const showTamperModal = ref(false);
 const tamperPayload = ref<DataTamperedPayload | null>(null);
 
 const columns = [
-  { title: '病历编号', dataIndex: 'id', key: 'id', width: 195 },
-  { title: '患者', key: 'patient', width: 150 },
-  { title: '就诊科室', dataIndex: 'department', key: 'department', width: 100 },
-  { title: '诊断摘要（链下解密）', dataIndex: 'diagnosisTitle', key: 'diagnosisTitle', width: 300, ellipsis: true },
-  { title: '主诊医生', dataIndex: 'doctorName', key: 'doctorName', width: 135 },
-  { title: '链上载荷 SHA-256 哈希', dataIndex: 'contentHash', key: 'contentHash', width: 205 },
-  { title: '跨院授权状态', key: 'authStatus', width: 160 },
-  { title: '登记时间', dataIndex: 'createTime', key: 'createTime', width: 165 },
+  { title: '病历编号', dataIndex: 'id', key: 'id', width: 175 },
+  { title: '患者', key: 'patient', width: 140 },
+  { title: '就诊科室', dataIndex: 'department', key: 'department', width: 110 },
+  { title: '诊断摘要（链下解密）', dataIndex: 'diagnosisTitle', key: 'diagnosisTitle', width: 305, ellipsis: true },
+  { title: '主诊医生', dataIndex: 'doctorName', key: 'doctorName', width: 125 },
+  { title: '链上载荷 SHA-256 哈希', dataIndex: 'contentHash', key: 'contentHash', width: 170 },
+  { title: '跨院授权状态', key: 'authStatus', width: 165 },
+  { title: '登记时间', dataIndex: 'createTime', key: 'createTime', width: 150 },
   { title: '操作', key: 'action', width: 135, fixed: 'right' as const },
 ];
 
