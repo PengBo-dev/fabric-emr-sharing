@@ -75,7 +75,7 @@
 
               <template v-else-if="column.key === 'diagnosisTitle'">
                 <a-tag v-if="record.integrityOk === false" color="error">
-                  链下完整性异常，点击查看触发告警
+                  链下完整性异常，请点右侧“查看病历”
                 </a-tag>
                 <span v-else>{{ record.diagnosisTitle }}</span>
               </template>

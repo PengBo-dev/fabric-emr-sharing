@@ -310,24 +310,28 @@ func (s *EMRService) QueryRecordList(orgKey, role string, pageSize int32, bookma
 		}
 
 		// 医院甲（建档方）与患者本人可解密展示摘要，并标记链下完整性状态
+		integrityMsg := "链下完整性异常，请点右侧“查看本院病历原文”"
+		if role == "PATIENT" {
+			integrityMsg = "链下完整性异常，请点右侧“查看病历”"
+		}
 		stored, err := sqlite.GetEncryptedRecord(rec.ID)
 		if err != nil || stored == nil {
 			rec.PatientName = rec.PatientMasked
-			rec.DiagnosisTitle = "链下数据完整性异常，点击查看触发告警"
+			rec.DiagnosisTitle = integrityMsg
 			rec.IntegrityOk = false
 			continue
 		}
 		plainBytes, corrupted, decErr := crypto.DecryptAES256GCM(stored.IVHex, stored.EncryptedContent, aesKeyBytes())
 		if decErr != nil || corrupted || !strings.EqualFold(crypto.SHA256HexBytes(plainBytes), rec.ContentHash) {
 			rec.PatientName = rec.PatientMasked
-			rec.DiagnosisTitle = "链下数据完整性异常，点击查看触发告警"
+			rec.DiagnosisTitle = integrityMsg
 			rec.IntegrityOk = false
 			continue
 		}
 		var payload RecordPayload
 		if err := json.Unmarshal(plainBytes, &payload); err != nil {
 			rec.PatientName = rec.PatientMasked
-			rec.DiagnosisTitle = "链下数据完整性异常，点击查看触发告警"
+			rec.DiagnosisTitle = integrityMsg
 			rec.IntegrityOk = false
 			continue
 		}
